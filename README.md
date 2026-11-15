@@ -1,71 +1,81 @@
-# apw
+<h1>
+  <img alt="apw" src="./assets/icon.png" width="70" valign="middle">
+  &nbsp;apw
+</h1>
 
-apw reads Apple Passwords on Linux. One Rust binary, one encrypted snapshot, no daemon.
+`apw` reads Apple Passwords on Linux. It is a single Rust binary that keeps an encrypted local snapshot and answers queries offline.
 
-Apple ships Passwords for macOS, Windows, and iOS, with no Linux client and no public API for iCloud Keychain. apw signs in with an Apple ID, joins the device trust circle, decrypts the keychain records, and stores them in a local encrypted snapshot. Query commands read that snapshot and never touch the network. Nothing is written back to Apple.
+Apple ships Passwords for macOS, Windows, and iOS, with no Linux client and no public API for iCloud Keychain. `apw` signs in with an Apple ID, joins the device trust circle, decrypts the keychain records through escrow, and stores them in a snapshot. It never writes to Apple.
 
-## Status
+Sign-in works today. Sync from iCloud is designed and not in this build.
 
-| Area | State |
-| --- | --- |
-| CLI, encrypted snapshot, `pw`, `otp`, `status`, `install-units` | Works against fixtures |
-| `login`: GSA SRP, anisette, 2FA, token exchange | Implemented, live run pending |
-| `sync` from iCloud | Designed, not in this build |
-| Shared groups, passkeys, notes | Designed, not in this build |
+## Get started
 
-## Requirements
+### Requirements
 
 - Linux on x86_64 or aarch64, glibc.
 - An Apple ID with two-factor authentication.
-- An anisette server for sign-in. See [Install](docs/install.md#anisette).
+- An [anisette server](docs/install.md#anisette) for sign-in.
 - A Secret Service provider (GNOME Keyring, KWallet) or `APW_PASSPHRASE`.
 
-Rust 1.82 or later is needed only to build from source.
+Rust 1.85 or later is needed only to build from source.
 
-## How it works
-
-`apw login` authenticates through GSA SRP, answers the two-factor prompt, joins Octagon, and recovers the keychain keys through escrow. `apw sync` refreshes the tokens and decrypts the CKKS records into the snapshot. `apw pw` and `apw otp` read the snapshot.
-
-The snapshot is AES-256-GCM under a 256-bit key in Secret Service. Without a session bus, the key is derived with Argon2id from a passphrase.
-
-## Install
+### Install
 
 ```sh
-cargo install --git https://github.com/bendews/apw
+cargo install --git https://github.com/win0na/apw
 ```
 
-[Install](docs/install.md) covers the anisette server, the first sign-in, the systemd timer, and the build from a checkout.
+The binary lands in `~/.cargo/bin/apw`. [Install](docs/install.md) covers the anisette server and the build from a checkout.
 
-## Use
+### Sign in
 
 ```sh
 apw login --anisette-url http://127.0.0.1:6969
+```
+
+`apw login` prompts for the Apple ID password and a two-factor code, then stores the session in the encrypted snapshot. Escrow allows about ten attempts before the record is destroyed, so read [Troubleshooting](docs/troubleshooting.md) before retrying a failed sign-in.
+
+### Sync and query
+
+```sh
 apw sync
 apw pw list example.com
 apw pw get example.com
 apw otp get example.com
-apw status
 ```
 
-`apw pw get` prints the password.
+`apw sync` decrypts the iCloud records into the snapshot. `apw pw` and `apw otp` read the snapshot and never touch the network.
 
-```sh
-apw pw get example.com --json
-```
+`--json` works on every command:
 
 ```json
 {"results":[{"id":"login-example","username":"alice","domain":"example.com","sites":["example.com"],"title":"Example","password":"hunter2"}],"status":0}
 ```
 
-`--json` works on every command and prints the envelope described in [Reference](docs/reference.md#json).
+### Refresh on a timer
 
-## Read-only
+```sh
+apw install-units
+systemctl --user enable --now apw-sync.timer
+```
 
-This build has no `pw save` and no item edit. `apw pw save` fails as an unknown command.
+The timer runs `apw sync` hourly. Sync refuses to run more often than every five minutes unless you pass `--force`.
 
-Apple's iCloud terms prohibit automated access. apw stays polite: paced syncs, no automatic retries, one escrow attempt per user action. The contract risk is yours.
+### Upgrade or uninstall
 
-## Docs
+```sh
+cargo install --git https://github.com/win0na/apw --force
+cargo uninstall apw
+```
+
+`cargo uninstall apw` leaves the snapshot and config in place. Remove them with:
+
+```sh
+rm -rf ~/.config/apw ~/.local/share/apw ~/.local/state/apw
+```
+
+## Next steps
 
 - [Install](docs/install.md): anisette, sign-in, timer, source build.
 - [Operate](docs/operate.md): sync, status, re-authentication, shared groups.
@@ -74,6 +84,25 @@ Apple's iCloud terms prohibit automated access. apw stays polite: paced syncs, n
 - [Troubleshooting](docs/troubleshooting.md): symptoms and fixes.
 - [Design](docs/design.md): protocols, architecture, passes.
 - [Contributing](CONTRIBUTING.md): build, tests, fixtures, live gate.
+
+## Read-only
+
+This build has no `pw save` and no item edit. `apw pw save` fails as an unknown command.
+
+Apple's iCloud terms prohibit automated access. `apw` stays polite: paced syncs, no automatic retries, one escrow attempt per user action. The contract risk is yours.
+
+## Project status
+
+| Area | State |
+| --- | --- |
+| CLI, encrypted snapshot, `pw`, `otp`, `status`, `install-units` | Works against fixtures |
+| `login`: GSA SRP, anisette, 2FA, token exchange | Implemented, live run pending |
+| `sync` from iCloud | Designed, not in this build |
+| Shared groups, passkeys, notes | Designed, not in this build |
+
+## Contributing
+
+Contributions are welcome. [Contributing](CONTRIBUTING.md) covers the build, the test suite, fixtures, and the live gate.
 
 ## License
 
