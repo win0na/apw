@@ -6,43 +6,49 @@ timer.
 ## The interface
 
 Run `apw` with no arguments. The dashboard shows the account, counts, warnings,
-recent items, and the last sync. Category tabs open the vault.
+and recent items. Category tabs open the vault.
 
-- Type to filter the focused list.
-- `/` opens the command palette; `enter` opens the selected item.
-- `tab` moves between panes, `esc` goes back, and `ctrl+c` quits.
+- Type to search the vault. On the dashboard the query searches every
+  category; inside a category it filters that list.
+- `ctrl+p` opens the command palette; type to filter it, and `enter` runs the
+  command. `/` focuses the search composer.
+- `tab` moves between panes, `esc` goes back, and `ctrl+c` closes a dialog and
+  then quits.
 - `ctrl+z` suspends; return with `fg`.
 
 | Key | Action |
 | --- | --- |
-The single-key actions below apply while the detail pane has focus. `tab`
-moves there from the list; typing in the list filters it.
-
 | `y` | Copy the password |
 | `o` | Copy the current one-time code |
 | `r` | Reveal the password for 20 seconds |
 | `e` | Edit the item |
+| `a` | Add a login |
 | `t` | Move the item to Recently Deleted |
 | `s` | Restore a trashed item |
 | `g` | Add the login to a group, or leave its group |
 | `u` | Undo the last move to Recently Deleted |
 | `l` / `v` | Keep the local change or take the remote version of a pending operation |
+| `1`-`9` | Copy the numbered field in the list or the detail pane |
+| `ctrl+tab` | Next category |
 
-Slash commands mirror the subcommands: `/list`, `/notes`, `/wifi`, `/passkeys`,
-`/groups`, `/add`, `/edit`, `/rm`, `/restore`, `/trash`, `/pending`, `/sync`,
-`/resolve`, `/passkey`, `/otp`, `/group`, `/login`, `/join`, `/status`,
-`/help`, and `/quit`.
+The single-key actions apply in both the list and the detail pane; typing in
+the list does nothing until `/` focuses the composer.
+
+The palette lists every operation: the category lists, add, edit, `rm`,
+restore, sync, resolve, passkeys, OTP, groups, login, join, status, help, and
+quit.
 
 The interface reloads the snapshot when its modification time changes, checked
-every few seconds and after its own writes. It holds the snapshot lock only for
-a sync, so the timer and the command line can run while it is idle.
+every five seconds and after its own writes. It holds the snapshot lock only
+while it writes or syncs, so the timer and the command line can run while it is
+idle.
 
 ## Sync
 
-`/sync` runs in the background and shows progress in the footer. A second sync
-inside the five-minute floor is refused; `/sync --force` overrides the floor
-when the previous run has finished. A queued write bypasses the floor, so the
-queue can drain without `--force`.
+`sync` in the palette runs in the background and shows `syncing` in the footer.
+A second sync inside the five-minute floor is refused; the palette's
+`sync --force` overrides the floor when the previous run has finished. A queued
+write bypasses the floor, so the queue can drain without `--force`.
 
 The command-line equivalent is `apw sync`, with the same floor. Pending writes
 are capped at 200 operations and 16 MiB of payload; at either limit new writes
@@ -89,10 +95,11 @@ change them on a device that owns the group.
 
 ## Sign in again
 
-When the session expires, a sync fails with an authentication error. `/login`
-runs the wizard: Apple ID, password, a two-factor code when Apple asks, then an
-optional join. The anisette field is optional and empty by default, which uses
-the native device identity. `/join` asks for the escrow passcode and spends one
+When the session expires, a sync fails with an authentication error. The
+palette's `login` runs the wizard: Apple ID, password, a two-factor code when
+Apple asks, then an optional join. The anisette field is optional and empty by
+default, which uses the native device identity. The palette's `join` asks for
+the escrow passcode and spends one
 attempt.
 
 A script runs `apw login`; it keeps the existing peer, and `--refresh` re-reads

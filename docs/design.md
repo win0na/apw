@@ -39,30 +39,33 @@ The interface follows opencode's chrome rather than copying a chat application:
 - Muted uppercase section labels.
 - A solid accent bar for the selected row.
 - One composer at the bottom.
-- A three-zone footer: breadcrumb, hints, sync state.
+- A two-zone footer: breadcrumb and hints, with `syncing` appended while a sync runs.
 - A dimmed backdrop behind dialogs, with an opaque dialog surface.
 
 The interaction grammar follows vault content:
 
-- Dashboard: account and sync status, counts, warnings, action hints, recent
-  items, and activity.
+- Dashboard: account and phase, counts, warnings, action hints, and recent
+  items. A warning names a stale or missing sync.
 - Browser: category tabs with counts, then a list and detail split on wide
   screens.
-- Detail: fields for the selected item, then the actions valid for its kind.
-- Composer: plain text filters the focused list. A leading `/` opens command
-  completion. Escape clears the query, then leaves the screen.
+- Detail: numbered fields for the selected item, then the actions valid for its
+  kind.
+- Composer: plain text searches the vault on the dashboard and filters the
+  focused list elsewhere. Escape clears the query, then leaves the screen.
 
 Breakpoints are based on content, not device names:
 
 | Width | Layout |
 | --- | --- |
 | 96 or more | List and detail side by side |
-| 60 to 95 | List above detail |
-| 40 to 59 | List only; Enter opens the detail page |
-| Below 40 | Not supported |
+| 40 to 95 | One pane at a time: the list, or the detail after Enter |
+| 44 to 95 | Page padding 2 |
+| Below 44 | Page padding 1; the wordmark compacts to `apw` |
 
-The dashboard uses two columns at 96 or more and stacks below that. `[tui]`
-configuration can request the split or stacked layout and hide the wordmark.
+The interface is supported down to 40x16. The dashboard is one centered column
+at every width; below 12 rows it hides the wordmark and keeps the prompt and
+footer. The `[tui]` `last_category` key is the only display setting the
+interface reads.
 
 ## State
 
@@ -93,11 +96,11 @@ The command-line write functions and the interface share one mutation layer in
 The interface can therefore show a review before saving while the command line
 keeps its behavior.
 
-Dialogs are absolute overlays above the app. Focus moves with Tab and Shift+Tab,
-Enter reviews or confirms, and Escape cancels or backs out. A dirty form asks
-before discarding, and destructive confirmations start with Cancel selected. The
-password field is a custom widget that paints bullets and handles editing, paste,
-and focus without exposing the text.
+Dialogs are absolute overlays above the app. Tab moves focus, and Shift+Tab
+moves back inside a dialog. Enter reviews or confirms, and Escape cancels or
+backs out. A dirty form asks before discarding, and destructive confirmations
+start with Cancel selected. The password field is a custom widget that paints
+bullets and handles editing, paste, and focus without exposing the text.
 
 The interface collects Apple ID credentials in a wizard and calls a stepwise
 login API. The password and two-factor code stay in the process; the escrow
@@ -107,9 +110,9 @@ requests one.
 ## Sync
 
 `commands::sync::run_quiet` runs without terminal output and returns a
-`SyncOutcome`. The interface runs it on a worker thread, shows progress in the
-footer, and displays completion or refusal in the banner. The five-minute floor
-is enforced in the same function the CLI uses.
+`SyncOutcome`. The interface runs it on a worker thread, shows `syncing` in the
+footer, and shows completion or refusal in a toast. The five-minute floor is
+enforced in the same function the CLI uses.
 
 ## Tests
 
@@ -122,8 +125,9 @@ is enforced in the same function the CLI uses.
 
 ## Limitations
 
-- Mouse support depends on the widgets; there is no separate mouse grammar.
-- Notes are edited as a single line in the interface; the CLI accepts a body.
+- Mouse input is hit-tested for tabs, rows, numbered fields, palette rows, the
+  scrim, toasts, and the wheel.
+- Notes use a multi-line field; Return inserts a newline and Ctrl+S reviews.
 - A passphrase prompt is line-mode when the snapshot has no usable key.
 - The interface supports one vault at a time.
 - SMS two-factor is not supported by the sign-in code.

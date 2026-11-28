@@ -1,7 +1,7 @@
 # Reference
 
 Commands, files, environment variables, and output formats for the command line.
-The terminal interface is the primary front end; its keys and slash commands are
+The terminal interface is the primary front end; its keys and mouse targets are
 in [Operate](operate.md).
 
 ## Commands
@@ -119,15 +119,11 @@ max_backoff_seconds = 21600
 
 [tui]
 last_category = "logins"
-split = true
-show_wordmark = true
 ```
 
 `[tui].last_category` accepts `logins`, `notes`, `wifi`, `passkeys`, `groups`,
-`trash`, or `pending`. `split = true` requests the list/detail split on wide
-screens; `split = false` requests the stacked layout. `show_wordmark = false`
-hides the dashboard wordmark. Unknown keys are ignored, so an older binary can
-read a newer file.
+`trash`, or `pending`. Unknown keys are ignored, so an older binary can read a
+newer file.
 
 ## Environment
 

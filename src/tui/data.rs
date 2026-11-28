@@ -126,8 +126,9 @@ impl VaultView {
             None => "no sync yet".into(),
         });
         activity.push(format!(
-            "{} items, {} pending",
+            "{} item{}, {} pending",
             self.vault.entries.len(),
+            plural(self.vault.entries.len()),
             self.vault.pending.len()
         ));
         if !self.vault.groups.is_empty() {
@@ -391,7 +392,7 @@ impl Row {
         Self {
             title: group.name.clone().unwrap_or_else(|| group.id.clone()),
             subtitle: if group.shared { "shared" } else { "owned" }.to_string(),
-            trailing: format!("{items} items"),
+            trailing: format!("{items} item{}", plural(items)),
             source: RowSource::Group(Box::new(group.clone())),
         }
     }
@@ -436,90 +437,14 @@ impl Row {
         }
     }
 
+    /// The detail pane's rows, as label and value pairs. The definitions live
+    /// in [`crate::tui::fields`]; this is the same list without the numbers.
     pub fn detail_rows(&self, now: DateTime<Utc>, reveal: bool) -> Vec<(String, String)> {
-        match &self.source {
-            RowSource::Entry(entry) => entry_details(entry, now, reveal),
-            RowSource::Group(group) => vec![
-                ("Name".into(), group.name.clone().unwrap_or_default()),
-                ("Zone".into(), group.id.clone()),
-                (
-                    "Kind".into(),
-                    if group.shared { "shared" } else { "owned" }.into(),
-                ),
-                ("Items".into(), self.trailing.clone()),
-            ],
-            RowSource::Trash(trash) => {
-                let mut rows = vec![(
-                    "Deleted".into(),
-                    trash
-                        .deleted_at
-                        .map(|at| at.format("%Y-%m-%d %H:%M").to_string())
-                        .unwrap_or_else(|| "unknown".into()),
-                )];
-                rows.extend(entry_details(&trash.entry, now, reveal));
-                rows
-            }
-            RowSource::Pending(op) => vec![
-                ("Change".into(), format!("{:?}", op.kind).to_lowercase()),
-                ("Item".into(), op.item_name.clone()),
-                ("Zone".into(), op.zone.clone()),
-                ("Attempts".into(), op.attempts.to_string()),
-                (
-                    "Next try".into(),
-                    op.next_attempt.clone().unwrap_or_else(|| "now".into()),
-                ),
-                (
-                    "Blocked".into(),
-                    op.blocked.clone().unwrap_or_else(|| "no".into()),
-                ),
-                ("ID".into(), op.id.clone()),
-            ],
-        }
+        super::fields::fields(self, now, reveal)
+            .into_iter()
+            .map(|field| (field.label, field.value))
+            .collect()
     }
-}
-
-fn entry_details(entry: &Entry, now: DateTime<Utc>, reveal: bool) -> Vec<(String, String)> {
-    let password = if reveal {
-        entry.password.clone().unwrap_or_default()
-    } else {
-        mask(entry.password.as_deref())
-    };
-    let mut rows = vec![
-        ("Name".into(), entry.display_name()),
-        ("Kind".into(), kind_label(entry.kind).into()),
-        (
-            "Username".into(),
-            entry.username.clone().unwrap_or_default(),
-        ),
-        ("Password".into(), password),
-    ];
-    if let Some(totp) = &entry.totp {
-        let code = crate::totp::generate(totp, std::time::SystemTime::now())
-            .unwrap_or_else(|_| "unavailable".into());
-        let left = crate::totp::seconds_remaining(totp, std::time::SystemTime::now());
-        rows.push(("One-time code".into(), format!("{code}  {left}s")));
-    }
-    if let Some(url) = &entry.url {
-        rows.push(("URL".into(), url.clone()));
-    }
-    if let Some(group) = &entry.group {
-        rows.push(("Group".into(), group.clone()));
-    }
-    if !entry.sites.is_empty() {
-        rows.push(("Sites".into(), entry.sites.join(", ")));
-    }
-    if let Some(at) = entry.updated_at {
-        rows.push((
-            "Updated".into(),
-            format!("{} ({})", at.format("%Y-%m-%d %H:%M"), relative(at, now)),
-        ));
-    }
-    if let Some(notes) = &entry.notes {
-        if !notes.is_empty() {
-            rows.push(("Notes".into(), notes.clone()));
-        }
-    }
-    rows
 }
 
 pub fn kind_label(kind: EntryKind) -> &'static str {
@@ -638,11 +563,39 @@ mod tests {
             issuer: None,
             account_name: None,
         });
-        let details = entry_details(&entry, Utc::now(), false);
+        let details = Row::from_entry(&entry, Category::Logins).detail_rows(Utc::now(), false);
         let code = details
             .iter()
             .find(|(label, _)| label == "One-time code")
             .expect("code row");
         assert!(code.1.len() >= 6);
+    }
+
+    #[test]
+    fn one_item_is_written_in_the_singular() {
+        let mut view = view();
+        view.vault.entries.truncate(1);
+        let group = Group {
+            id: "group-1".into(),
+            name: Some("Family".into()),
+            shared: false,
+        };
+        view.vault.entries[0].group = Some(group.id.clone());
+        view.vault.groups = vec![group.clone()];
+
+        let row = Row::from_group(&group, &view);
+        assert_eq!(row.trailing, "1 item");
+
+        let activity = view.dashboard(Utc::now()).activity;
+        assert!(
+            activity.iter().any(|line| line == "1 item, 0 pending"),
+            "the dashboard activity says {activity:?}"
+        );
+
+        let mut second = entry("2", "Second", EntryKind::Login);
+        second.group = Some(group.id.clone());
+        view.vault.entries.push(second);
+        let row = Row::from_group(&group, &view);
+        assert_eq!(row.trailing, "2 items");
     }
 }

@@ -11,11 +11,14 @@ use crate::error::{Error, Result};
 
 use super::data::{Category, DashboardPhase, Row, RowSource, VaultView, CATEGORIES};
 use super::page::{
-    home_layout, palette_rect, Browser, Help, Home, Page, PageHandle, PageModel, PageView, Palette,
+    browser_layout, detail_field_rects, help_rect, home_layout, home_row_rects, list_row_rects,
+    palette_rect, palette_row_rects, Browser, Help, Home, Page, PageHandle, PageModel, PageView,
+    Palette, Rect,
 };
 use super::secret::{SecretField, SecretValue};
 use super::theme::{Tokens, WORDMARK, WORDMARK_COMPACT};
 use super::view::{truncate, Line};
+use super::{fields, keys, search};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Screen {
@@ -252,9 +255,37 @@ struct FormState {
     editing: Option<String>,
     focus: usize,
     error: Option<String>,
-    review: Option<Vec<String>>,
+    review: Option<Review>,
     prepared: Option<PreparedForm>,
     original: OriginalValues,
+}
+
+/// What a form shows before it saves: a heading and labelled values. An empty
+/// value is kept as an empty string so the renderer can mark it, and the label
+/// column is padded from the widest label rather than a hand-counted column.
+#[derive(Clone, Default)]
+struct Review {
+    heading: String,
+    rows: Vec<(String, String)>,
+}
+
+impl Review {
+    fn new(heading: impl Into<String>, rows: Vec<(String, String)>) -> Self {
+        Self {
+            heading: heading.into(),
+            rows,
+        }
+    }
+
+    /// The widest label plus the two-cell gutter before its value.
+    fn label_width(&self) -> usize {
+        self.rows
+            .iter()
+            .map(|(label, _)| label.chars().count())
+            .max()
+            .unwrap_or(0)
+            + 2
+    }
 }
 
 #[derive(Default)]
@@ -396,10 +427,14 @@ struct UiState {
     view: VaultView,
     screen: Screen,
     help_return: Screen,
+    help_focus: FocusTarget,
     category: Category,
     query: String,
+    palette_backup: String,
+    palette_focus: FocusTarget,
     rows: Vec<Row>,
     recents: Vec<Row>,
+    search_hits: Vec<search::Hit>,
     selected: usize,
     size: (u16, u16),
     detail_open: bool,
@@ -421,6 +456,8 @@ struct UiState {
     detail_scroll: usize,
     help_scroll: usize,
     palette_selected: usize,
+    toast_generation: u64,
+    toast_visible: bool,
 }
 
 #[derive(Clone)]
@@ -432,9 +469,7 @@ struct Ui {
     page: PageHandle,
     prompt_box: View,
     prompt_row: View,
-    prompt_rail: View,
     prompt: Input,
-    prompt_cap: Custom<PromptCap>,
     location: Text,
     hints: Text,
     overlay: View,
@@ -443,6 +478,8 @@ struct Ui {
     modal_title: Text,
     modal_body: Text,
     modal_band: View,
+    modal_band_secondary: Text,
+    modal_band_primary: Text,
     modal_error: Text,
     modal_help: Text,
     form_scroll: ScrollBox,
@@ -454,29 +491,6 @@ struct Ui {
     toast_more: Text,
     toast_start: Text,
     toast_end: Text,
-}
-
-struct PromptCap {
-    rail: Color,
-    surface: Color,
-}
-
-impl Component for PromptCap {
-    fn paint(&self, painter: &mut Painter<'_>) {
-        let (width, _) = painter.size();
-        if width == 0 {
-            return;
-        }
-        painter.cell(0, 0, '╹', Style::new().fg(self.rail));
-        if width > 1 {
-            painter.text(
-                1,
-                0,
-                &"▀".repeat(width.saturating_sub(1) as usize),
-                Style::new().fg(self.surface),
-            );
-        }
-    }
 }
 
 pub fn run(view: VaultView) -> Result<()> {
@@ -510,10 +524,14 @@ impl Ui {
             view,
             screen: Screen::Dashboard,
             help_return: Screen::Dashboard,
+            help_focus: FocusTarget::Composer,
             category: initial_category,
             query: String::new(),
+            palette_backup: String::new(),
+            palette_focus: FocusTarget::Composer,
             rows: Vec::new(),
             recents: Vec::new(),
+            search_hits: Vec::new(),
             selected: 0,
             size: {
                 let (width, height) = app.size();
@@ -542,6 +560,8 @@ impl Ui {
             detail_scroll: 0,
             help_scroll: 0,
             palette_selected: 0,
+            toast_generation: 0,
+            toast_visible: false,
         }));
 
         let (page_view, page) = PageView::new(&app, &tokens);
@@ -566,33 +586,19 @@ impl Ui {
         let prompt_box = View::new(&app).column().absolute().height(3).visible(false);
         let prompt_row = View::new(&app)
             .column()
-            .height(2)
-            .padding_edge(Edge::Top, 1)
-            .bg(tokens.panel);
-        let prompt_rail = View::new(&app)
-            .row()
-            .height(1)
-            .padding_edge(Edge::Left, 2)
+            .height(3)
+            .padding_x(2)
+            .bg(tokens.panel)
             .border(BorderStyle::Heavy)
-            .border_sides(Sides::LEFT)
-            .border_color(tokens.rail)
-            .grow(1.0);
+            .border_sides(Sides::ALL)
+            .border_color(tokens.rail);
         let prompt = Input::new(&app)
-            .placeholder("Search the vault, or type / for commands")
+            .placeholder("Search the vault, or press ctrl+p for commands")
             .colors(tokens.text, tokens.panel)
             .focused_colors(tokens.text, tokens.panel)
             .grow(1.0);
-        prompt_rail.add(&prompt);
-        prompt_row.add(&prompt_rail);
-        let prompt_cap = Custom::new(
-            &app,
-            PromptCap {
-                rail: tokens.rail,
-                surface: tokens.panel,
-            },
-        );
+        prompt_row.add(&prompt);
         prompt_box.add(&prompt_row);
-        prompt_box.add(&prompt_cap);
         root.add(&prompt_box);
 
         let secret_value = SecretValue::new("");
@@ -617,11 +623,12 @@ impl Ui {
             .column()
             .bg(tokens.dialog)
             .padding_y(1)
-            .gap(1)
+            .padding_edge(Edge::Right, 1)
             .width(Length::Cells(60.0));
         let modal_header = View::new(&app)
             .row()
             .height(1)
+            .bg(tokens.dialog)
             .padding_x(3)
             .justify(Justify::SpaceBetween);
         let modal_title = Text::new(&app, "").fg(tokens.text).bold();
@@ -630,8 +637,10 @@ impl Ui {
         modal_header.add(&modal_close);
         let modal_body = Text::new(&app, "")
             .fg(tokens.muted)
+            .bg(tokens.dialog)
             .wrap(WrapMode::Word)
             .padding_x(3)
+            .padding_edge(Edge::Top, 1)
             .visible(false);
         let modal_action = View::new(&app)
             .row()
@@ -639,22 +648,29 @@ impl Ui {
             .bg(tokens.hover)
             .padding_y(1)
             .padding_x(2)
-            .justify(Justify::End)
+            .justify(Justify::SpaceBetween)
             .visible(false);
-        let modal_action_text = Text::new(&app, "review and save").fg(tokens.text);
-        modal_action.add(&modal_action_text);
+        // The modal reserves a right column for the page behind it; the band
+        // paints the dialog's whole width by taking that column back.
+        modal_action.margin_edge(Edge::Right, Length::Cells(-1.0));
+        let modal_band_secondary = Text::new(&app, "").fg(tokens.muted);
+        let modal_band_primary = Text::new(&app, "review").fg(tokens.text);
+        modal_action.add(&modal_band_secondary);
+        modal_action.add(&modal_band_primary);
         let modal_error = Text::new(&app, "")
             .fg(tokens.error)
+            .bg(tokens.dialog)
             .wrap(WrapMode::Word)
+            .truncate(false)
             .padding_x(3)
+            .padding_edge(Edge::Top, 1)
             .visible(false);
         let form_scroll = ScrollBox::new(&app)
             .column()
             .gap(1)
             .scrollbars(true)
-            .scrollbar_colors(tokens.faint, tokens.hover)
-            .shrink(1.0)
-            .visible(false);
+            .scrollbar_colors(tokens.faint, tokens.hover);
+
         let mut rows = Vec::new();
         for index in 0..6 {
             let field = View::new(&app)
@@ -694,8 +710,10 @@ impl Ui {
         }
         let modal_help = Text::new(&app, "")
             .fg(tokens.muted)
+            .bg(tokens.dialog)
             .padding_x(3)
-            .height(1)
+            .padding_edge(Edge::Top, 1)
+            .height(2)
             .truncate(true);
         modal.add(&modal_header);
         modal.add(&modal_body);
@@ -703,21 +721,23 @@ impl Ui {
             form_scroll.add(&row.view);
         }
         modal.add(&form_scroll);
-        modal.add(&modal_action);
+        // The error gets its own row above the band, so a wrapped message never
+        // eats the band's label.
         modal.add(&modal_error);
         modal.add(&modal_help);
+        modal.add(&modal_action);
         overlay.add(&modal);
         root.add(&overlay);
 
         let toast = View::new(&app)
             .absolute()
-            .position(Edge::Right, 2)
-            .position(Edge::Top, 1)
+            .position(Edge::Left, 0)
+            .position(Edge::Bottom, 0)
             .column()
             .bg(tokens.hover)
-            .padding_y(1)
-            .padding_x(2)
-            .width(Length::Cells(60.0))
+            .padding_x(1)
+            .height(Length::Cells(1.0))
+            .width(Length::Percent(100.0))
             .z_index(200)
             .visible(false);
         let toast_text = Text::new(&app, "")
@@ -743,9 +763,7 @@ impl Ui {
             page,
             prompt_box,
             prompt_row,
-            prompt_rail,
             prompt,
-            prompt_cap,
             location,
             hints,
             overlay,
@@ -754,6 +772,8 @@ impl Ui {
             modal_title,
             modal_body,
             modal_band: modal_action,
+            modal_band_secondary,
+            modal_band_primary,
             modal_error,
             modal_help,
             form_scroll,
@@ -772,10 +792,14 @@ impl Ui {
 
     fn focus(&self, target: FocusTarget) {
         self.state.borrow_mut().focus = target;
+        // Lay out first: a widget whose ancestor is still hidden from the last
+        // frame cannot take keyboard focus.
+        self.apply_layout();
         match target {
             FocusTarget::Composer => self.prompt.focus(),
             FocusTarget::List | FocusTarget::Detail => self.page_view.focus(),
         }
+        self.refresh_footer();
     }
 
     fn apply_layout(&self) {
@@ -790,35 +814,38 @@ impl Ui {
         let pad = if w < 44 { 1 } else { 2 };
         let column = w.saturating_sub(pad * 2).min(75);
         let x = w.saturating_sub(column) / 2;
-        let (palette_open, screen, modal_open) = {
+        let (palette_open, screen, modal_open, category) = {
             let state = self.state.borrow();
-            (state.palette_open, state.screen, state.modal_open)
+            (
+                state.palette_open,
+                state.screen,
+                state.modal_open,
+                state.category,
+            )
         };
+        let focused = self.state.borrow().focus == FocusTarget::Composer;
         if palette_open {
             let rect = palette_rect(w, h);
             self.prompt_box
-                .position(Edge::Left, Length::Cells((rect.x + 2) as f32))
+                .position(Edge::Left, Length::Cells((rect.x + 3) as f32))
                 .position(Edge::Top, Length::Cells(rect.y as f32))
-                .width(Length::Cells((rect.width.saturating_sub(10)) as f32))
+                .width(Length::Cells((rect.width.saturating_sub(6)) as f32))
                 .height(Length::Cells(1.0));
             self.prompt_row
                 .height(Length::Cells(1.0))
-                .padding_edge(Edge::Top, 0)
-                .bg(self.tokens.dialog);
-            self.prompt_rail
-                .padding_edge(Edge::Left, 0)
+                .padding_x(0)
                 .border_sides(Sides::NONE)
                 .bg(self.tokens.dialog);
-            self.prompt_cap.visible(false);
             self.prompt
                 .placeholder("Search commands")
                 .colors(self.tokens.text, self.tokens.dialog)
                 .focused_colors(self.tokens.text, self.tokens.dialog);
         } else {
+            let page_height = h.saturating_sub(1);
             let (prompt_y, prompt_width) = match screen {
                 Screen::Dashboard => {
                     let home = self.home_model();
-                    let layout = home_layout(w, h, &home);
+                    let layout = home_layout(w, page_height, &home);
                     (layout.prompt.y, layout.prompt.width)
                 }
                 _ => (footer_top.saturating_sub(prompt_height), column),
@@ -829,77 +856,249 @@ impl Ui {
                 .width(Length::Cells(prompt_width as f32))
                 .height(Length::Cells(3.0));
             self.prompt_row
-                .height(Length::Cells(2.0))
-                .padding_edge(Edge::Top, 1)
+                .height(Length::Cells(3.0))
+                .padding_x(2)
+                .border_sides(Sides::ALL)
+                .border_color(if focused {
+                    self.tokens.text
+                } else {
+                    self.tokens.faint
+                })
                 .bg(self.tokens.panel);
-            self.prompt_rail
-                .padding_edge(Edge::Left, 2)
-                .border_sides(Sides::LEFT)
-                .border_color(self.tokens.rail)
-                .bg(self.tokens.panel);
-            self.prompt_cap.visible(true);
+            let placeholder = if screen == Screen::Dashboard {
+                if prompt_width < 50 {
+                    "Search the vault".to_string()
+                } else {
+                    "Search the vault, or press ctrl+p for commands".to_string()
+                }
+            } else if prompt_width < 50 {
+                format!("Search {}", category.label())
+            } else {
+                format!("Search {}, or press ctrl+p for commands", category.label())
+            };
             self.prompt
-                .placeholder("Search the vault, or type / for commands")
+                .placeholder(&placeholder)
+                .placeholder_color(self.tokens.muted)
                 .colors(self.tokens.text, self.tokens.panel)
                 .focused_colors(self.tokens.text, self.tokens.panel);
         }
         self.prompt_box
             .visible(palette_open || (!modal_open && screen != Screen::Help));
-        self.location.visible(!modal_open);
-        self.hints.visible(!modal_open);
+        let toast_visible = self.state.borrow().toast_visible;
+        self.location.visible(!modal_open && !toast_visible);
+        self.hints.visible(!modal_open && !toast_visible);
 
-        let notes_height = if height < 20 { 2.0 } else { 4.0 };
-        self.rows[5].view.height(Length::Cells(notes_height));
+        let notes = notes_rows(height);
+        self.rows[5].view.height(Length::Cells(notes as f32));
         if let Some(textarea) = &self.rows[5].textarea {
-            textarea.height(Length::Cells((notes_height - 1.0).max(1.0)));
+            textarea.height(Length::Cells(notes.saturating_sub(1).max(1) as f32));
         }
 
-        let (form_open, auth_open, confirm_open, picker_open) = {
+        let (form_open, reviewing, confirm_open, auth_open, picker_open) = {
             let state = self.state.borrow();
+            let form = state.form.as_ref();
             (
-                state.form.is_some(),
-                state.auth.is_some(),
+                form.is_some(),
+                form.is_some_and(|form| form.review.is_some()),
                 state.confirm.is_some(),
+                state.auth.is_some(),
                 state.picker.is_some(),
             )
         };
-        let form_like = (form_open || auth_open) && !confirm_open && !picker_open;
-        let fields_height = if form_open {
-            let keys = self.visible_keys();
-            let rows = keys
-                .iter()
-                .map(|key| {
-                    if *key == RowKey::Notes {
-                        notes_height as u32
-                    } else {
-                        2
-                    }
-                })
-                .sum::<u32>();
-            (rows + keys.len().saturating_sub(1) as u32).max(1)
-        } else if auth_open {
-            2
-        } else {
-            0
+        let column_width = w.saturating_sub(2).min(60);
+        let text_width = column_width.saturating_sub(7).max(1) as usize;
+        let max_height = h.saturating_sub(2);
+        let (form_error, auth_error) = {
+            let state = self.state.borrow();
+            (
+                state.form.as_ref().and_then(|form| form.error.clone()),
+                state.auth.as_ref().and_then(|auth| auth.error.clone()),
+            )
         };
-        let available = h.saturating_sub(2);
-        let chrome = 10;
-        let viewport = fields_height.min(available.saturating_sub(chrome)).max(1);
-        self.form_scroll
-            .height(Length::Cells(viewport as f32))
-            .visible(form_like);
+        let form_error_rows = error_rows(form_error.as_deref(), text_width);
+        let auth_error_rows = error_rows(auth_error.as_deref(), text_width);
+        // Only rows that are actually on screen are counted, so the field
+        // scroller is never squeezed by a hidden band or a phantom body.
+        let mut margin = h / 4;
+        let mut viewport = 0u32;
+        let chrome;
+        let mut error_h = 0u32;
+        self.modal_body.height(Length::Auto);
+        if confirm_open {
+            let body = wrapped_rows(&self.modal_body.text(), text_width).max(1) + 1;
+            chrome = 2 + 1 + body + 3 + 2;
+            self.form_scroll.height(Length::Cells(0.0)).visible(false);
+        } else if form_open && reviewing {
+            let body = wrapped_rows(&self.modal_body.text(), text_width) + 1;
+            chrome = 2 + 1 + body + 2;
+            self.modal_body.height(Length::Cells(body as f32));
+            self.form_scroll.height(Length::Cells(0.0)).visible(false);
+        } else if form_open {
+            if let Some(window) = self.form_window() {
+                margin = window.margin;
+                viewport = window.viewport;
+                chrome = window.chrome;
+                error_h = form_error_rows;
+                self.form_scroll
+                    .height(Length::Cells(viewport as f32))
+                    .visible(true);
+            } else {
+                chrome = 8 + form_error_rows;
+                error_h = form_error_rows;
+                self.form_scroll.height(Length::Cells(0.0)).visible(false);
+            }
+        } else if auth_open {
+            let text = self.modal_body.text();
+            let body = if text.is_empty() {
+                0
+            } else {
+                wrapped_rows(&text, text_width) + 1
+            };
+            error_h = auth_error_rows;
+            chrome = 2 + 1 + body + error_h + 2;
+            viewport = 2;
+            margin = (h / 4).min(max_height.saturating_sub(chrome + viewport));
+            self.form_scroll
+                .height(Length::Cells(viewport as f32))
+                .visible(true);
+        } else {
+            let text = self.modal_body.text();
+            let body = if text.is_empty() {
+                0
+            } else {
+                wrapped_rows(&text, text_width) + 1
+            };
+            chrome = 2 + 1 + body + 2;
+            self.form_scroll.height(Length::Cells(0.0)).visible(false);
+        }
+        let content = chrome + viewport;
+        if !form_open || confirm_open || reviewing || picker_open || auth_open {
+            margin = (h / 4).min(max_height.saturating_sub(content));
+        }
+        self.modal_error
+            .height(Length::Cells(error_h as f32))
+            .visible(error_h > 0);
+        let modal_hint = self.modal_hint(text_width);
+        self.modal_help.set_text(modal_hint);
         self.modal
-            .width(Length::Cells((w.saturating_sub(2)).min(60) as f32))
-            .max_height(Length::Cells(available as f32))
-            .margin_edge(
-                Edge::Top,
-                if form_like {
-                    (h / 4).min(h.saturating_sub(viewport + chrome))
-                } else {
-                    h / 4
-                },
+            .width(Length::Cells(column_width as f32))
+            .max_height(Length::Cells(max_height as f32))
+            .margin_edge(Edge::Top, Length::Cells(margin as f32));
+        // The viewport can shrink or grow after a resize, an error, or a review
+        // return. Re-apply the whole-field window so the focused field never
+        // scrolls out of view or splits its label.
+        if form_open && !reviewing && !confirm_open && !auth_open && !picker_open {
+            if let Some(window) = self.form_window() {
+                self.form_scroll.scroll_to(0.0, f64::from(window.top));
+            }
+        }
+        let location_width = (self.location.text().chars().count() as u32 + 2)
+            .min((w / 2).min(28))
+            .max(5);
+        self.location.width(Length::Cells(location_width as f32));
+        self.toast.width(Length::Percent(100.0));
+    }
+
+    /// The modal's content column, in cells.
+    fn modal_column(&self) -> u32 {
+        let width = u32::from(self.state.borrow().size.0);
+        width.saturating_sub(2).min(60)
+    }
+
+    /// The dialog width available to text, after its side padding and the
+    /// column the modal reserves on its right.
+    fn modal_text_width(&self) -> usize {
+        self.modal_column().saturating_sub(7).max(1) as usize
+    }
+
+    /// The hints the dialog shows, built from the one key table so only whole
+    /// `key label` pairs appear at any width.
+    fn modal_hint(&self, width: usize) -> String {
+        let state = self.state.borrow();
+        let reviewing = state
+            .form
+            .as_ref()
+            .is_some_and(|form| form.review.is_some());
+        if state.confirm.is_some() {
+            return keys::fit_hints(&keys::footer_pairs(keys::Footer::Confirm), width);
+        }
+        if reviewing {
+            return "enter save · esc back".to_string();
+        }
+        if let Some(auth) = state.auth.as_ref() {
+            return if auth.busy {
+                "esc cancel".to_string()
+            } else if auth.step == AuthStep::JoinConfirm {
+                "enter join · esc skip".to_string()
+            } else {
+                "enter continue · esc back".to_string()
+            };
+        }
+        if state.picker.is_some() {
+            return keys::fit_hints(
+                &[("↑↓", "move"), ("enter", "add"), ("esc", "cancel")],
+                width,
             );
-        self.location.width(Length::Cells((w / 2).min(28) as f32));
+        }
+        if state.form.is_some() {
+            let has_password = self.visible_keys().contains(&RowKey::Password);
+
+            let pairs = keys::footer_pairs(keys::Footer::Form)
+                .into_iter()
+                .filter(|(key, _)| has_password || *key != "ctrl+g")
+                .collect::<Vec<_>>();
+            return keys::fit_hints(&pairs, width);
+        }
+        String::new()
+    }
+
+    /// The form's field window: the fixed chrome above and below the fields, the
+    /// top margin, and the run of whole fields the focused one sits in.
+    fn form_window(&self) -> Option<FormWindow> {
+        let (height, focus, error, keys) = {
+            let state = self.state.borrow();
+            let form = state.form.as_ref()?;
+            (
+                state.size.1,
+                form.focus,
+                form.error.clone(),
+                form.kind.rows().to_vec(),
+            )
+        };
+        if keys.is_empty() {
+            return None;
+        }
+        let notes = notes_rows(height);
+        let heights = keys
+            .iter()
+            .map(|key| if *key == RowKey::Notes { notes } else { 2 })
+            .collect::<Vec<_>>();
+        let spans = field_spans(&heights);
+        let total = content_rows(&spans);
+        let focus = focus.min(keys.len() - 1);
+        let error_h = error_rows(error.as_deref(), self.modal_text_width());
+        let chrome = 8 + error_h;
+        let h = u32::from(height);
+        let max_height = h.saturating_sub(2);
+        // Keep the top margin on a normal screen, and give it up before the
+        // fields: the window always shows the focused field whole.
+        let want = if spans.len() > 1 {
+            spans[1].0 + spans[1].1
+        } else {
+            total
+        };
+        let margin = (h / 4)
+            .min(max_height.saturating_sub(chrome + want))
+            .max(1)
+            .min(max_height);
+        let max_viewport = max_height.saturating_sub(margin + chrome).max(1);
+        let (top, viewport) = field_window(&spans, focus, max_viewport);
+        Some(FormWindow {
+            margin,
+            top,
+            viewport,
+            chrome,
+        })
     }
 
     fn resize(&self, width: u16, height: u16) {
@@ -923,6 +1122,8 @@ impl Ui {
         self.app
             .on_resize(move |_cx, width, height| ui.resize(width, height));
         let ui = self.clone();
+        self.app.on_mouse(move |cx, event| ui.mouse(cx, event));
+        let ui = self.clone();
         self.app.set_interval(Duration::from_secs(5), move |_cx| {
             ui.reload_if_changed();
         });
@@ -936,7 +1137,18 @@ impl Ui {
         self.scrim.on_click(move |_cx, _event| ui.dismiss_dialog());
         let ui = self.clone();
         self.modal_band
-            .on_click(move |_cx, _event| ui.review_form());
+            .on_click(move |_cx, event| ui.band_click(event));
+        // Any edit clears the message that described the old value.
+        for row in &self.rows {
+            if let Some(input) = &row.input {
+                let ui = self.clone();
+                input.on_change(move |_cx, _value| ui.clear_validation());
+            }
+            if let Some(textarea) = &row.textarea {
+                let ui = self.clone();
+                textarea.on_change(move |_cx, _value| ui.clear_validation());
+            }
+        }
         let ui = self.clone();
         self.app.on_mouse(move |cx, event| {
             if !ui.state.borrow().modal_open {
@@ -1023,7 +1235,7 @@ impl Ui {
             let key = keys.iter().find(|key| key.index() == index).copied();
             row.view.visible(key.is_some());
             if let Some(key) = key {
-                row.label.set_text(kind.label(key));
+                Self::set_row_label(row, kind.label(key), false);
                 let value = match key {
                     RowKey::Site if kind == FormKind::AddNote || kind == FormKind::EditNote => {
                         original.title.clone()
@@ -1060,12 +1272,10 @@ impl Ui {
             }
         }
         self.modal_title.set_text(kind.title());
+        self.modal_body.set_text("");
         self.modal_body.visible(false);
-        self.modal_band.visible(true);
         self.modal_error.visible(false);
-        self.modal_help
-            .set_text("enter next   ctrl+s review   esc cancel");
-        self.modal_band.visible(true);
+        self.render_form_band();
         self.overlay.visible(true);
         let focus_target = self.current_focus();
         {
@@ -1085,7 +1295,13 @@ impl Ui {
         }
         self.apply_layout();
         self.focus_form(0);
-        self.form_scroll.scroll_to(0.0, 0.0);
+    }
+
+    /// The label's own marker is a second, colour-free focus cue: the focused
+    /// field carries `▸`, so the gutter never shifts as focus moves.
+    fn set_row_label(row: &FormRow, label: &str, focused: bool) {
+        row.label
+            .set_text(format!("{}{label}", if focused { "▸ " } else { "  " }));
     }
 
     fn focus_form(&self, focus: usize) {
@@ -1094,27 +1310,42 @@ impl Ui {
             return;
         }
         let focus = focus.min(keys.len() - 1);
+        let kind = self.state.borrow().form.as_ref().map(|form| form.kind);
         for (index, key) in keys.iter().enumerate() {
             let row = &self.rows[key.index()];
+            if let Some(kind) = kind {
+                Self::set_row_label(row, kind.label(*key), index == focus);
+            }
             row.label.fg(if index == focus {
-                self.tokens.info
+                self.tokens.text
             } else {
                 self.tokens.muted
             });
-            if index == focus {
-                if row.secret {
-                    self.secret.focus();
-                } else if let Some(textarea) = &row.textarea {
-                    textarea.focus();
-                } else if let Some(input) = &row.input {
-                    input.focus();
-                    input.perform(EditorAction::SelectAll);
-                }
-                self.form_scroll.scroll_into_view(&row.view);
-            }
         }
         if let Some(form) = self.state.borrow_mut().form.as_mut() {
             form.focus = focus;
+        }
+        // The viewport depends on which field is focused (the window is made of
+        // whole fields), so lay the scroller out before moving focus into it:
+        // a widget still hidden from the last frame cannot take focus. The
+        // scroll then targets the window the layout just chose.
+        self.apply_layout();
+        if let Some(row) = self
+            .visible_keys()
+            .get(focus)
+            .map(|key| &self.rows[key.index()])
+        {
+            if row.secret {
+                self.secret.focus();
+            } else if let Some(textarea) = &row.textarea {
+                textarea.focus();
+            } else if let Some(input) = &row.input {
+                input.focus();
+                input.perform(EditorAction::SelectAll);
+            }
+        }
+        if let Some(window) = self.form_window() {
+            self.form_scroll.scroll_to(0.0, f64::from(window.top));
         }
     }
 
@@ -1150,16 +1381,96 @@ impl Ui {
         dirty
     }
 
+    /// Drops a validation message as soon as the user edits a field, so the
+    /// error never describes a value that is no longer there.
+    fn clear_validation(&self) {
+        let mut changed = false;
+        {
+            let mut state = self.state.borrow_mut();
+            if let Some(form) = state.form.as_mut() {
+                changed |= form.error.take().is_some();
+            }
+            if let Some(auth) = state.auth.as_mut() {
+                changed |= auth.error.take().is_some();
+            }
+        }
+        if changed {
+            self.apply_layout();
+        }
+    }
+
+    /// Keys the focused input would otherwise swallow: `/` in the composer and
+    /// the arrows that leave it for the list.
+    fn nav_capture(&self, cx: &mut Cx<'_>, key: &KeyEvent) -> bool {
+        let (screen, focus, palette_open, modal_open) = {
+            let state = self.state.borrow();
+            (
+                state.screen,
+                state.focus,
+                state.palette_open,
+                state.modal_open,
+            )
+        };
+        if palette_open || modal_open {
+            return false;
+        }
+        if key.matches("/") {
+            if focus == FocusTarget::Composer {
+                let empty = self.state.borrow().query.trim().is_empty();
+                if empty {
+                    cx.stop_propagation();
+                    return true;
+                }
+                return false;
+            }
+            self.focus(FocusTarget::Composer);
+            self.refresh_page();
+            cx.stop_propagation();
+            return true;
+        }
+        if !(key.matches("down") || key.matches("up")) || focus != FocusTarget::Composer {
+            return false;
+        }
+        if screen == Screen::Help {
+            return false;
+        }
+        let count = if screen == Screen::Dashboard {
+            active_recent_len(&self.state.borrow())
+        } else {
+            self.state.borrow().rows.len()
+        };
+        if count == 0 {
+            return false;
+        }
+        self.focus(FocusTarget::List);
+        {
+            let mut state = self.state.borrow_mut();
+            let target = if key.matches("up") { count - 1 } else { 0 };
+            if screen == Screen::Dashboard {
+                state.recent_selected = target;
+            } else {
+                state.selected = target;
+            }
+        }
+        self.refresh_page();
+        self.refresh_footer();
+        cx.stop_propagation();
+        true
+    }
+
     fn modal_key(&self, cx: &mut Cx<'_>, key: &KeyEvent) {
         if self.palette_nav(key) {
             cx.stop_propagation();
+            return;
+        }
+        if !self.state.borrow().modal_open && self.nav_capture(cx, key) {
             return;
         }
         if !self.state.borrow().modal_open {
             return;
         }
         if key.matches("ctrl+c") {
-            cx.quit();
+            self.force_close();
             cx.stop_propagation();
             return;
         }
@@ -1180,16 +1491,7 @@ impl Ui {
         let auth_open = self.state.borrow().auth.is_some();
         if auth_open {
             if key.matches("escape") {
-                let join_confirm = self
-                    .state
-                    .borrow()
-                    .auth
-                    .as_ref()
-                    .is_some_and(|auth| auth.step == AuthStep::JoinConfirm);
-                self.close_modal();
-                if join_confirm {
-                    self.start_sync(false);
-                }
+                self.auth_back();
                 cx.stop_propagation();
             } else if key.matches("enter") {
                 let busy = self
@@ -1204,6 +1506,8 @@ impl Ui {
                 cx.stop_propagation();
             } else if key.matches("tab") || key.matches("backtab") {
                 cx.stop_propagation();
+            } else if edits_text(key) {
+                self.clear_validation();
             }
             // Every other key belongs to the focused field. Do not swallow it.
             return;
@@ -1222,26 +1526,26 @@ impl Ui {
                 } else {
                     self.close_modal();
                 }
-            } else if key.matches("right") || key.matches("y") {
-                let armed = {
-                    let mut state = self.state.borrow_mut();
-                    let Some(confirm) = state.confirm.as_mut() else {
-                        return;
-                    };
-                    confirm.armed = true;
-                    true
+            } else if key.matches("right") || key.matches("tab") || key.matches("down") {
+                self.refresh_confirm(true);
+            } else if key.matches("left") || key.matches("backtab") || key.matches("up") {
+                self.refresh_confirm(false);
+            } else if key.matches("y") {
+                self.refresh_confirm(true);
+                let action = {
+                    let state = self.state.borrow();
+                    state.confirm.as_ref().map(|confirm| confirm.action.clone())
                 };
-                self.refresh_confirm(armed);
-            } else if key.matches("left") || key.matches("n") {
-                let armed = {
-                    let mut state = self.state.borrow_mut();
-                    let Some(confirm) = state.confirm.as_mut() else {
-                        return;
-                    };
-                    confirm.armed = false;
-                    false
-                };
-                self.refresh_confirm(armed);
+                if let Some(action) = action {
+                    self.execute_action(action);
+                }
+            } else if key.matches("n") {
+                self.refresh_confirm(false);
+                if discard {
+                    self.back_to_form();
+                } else {
+                    self.close_modal();
+                }
             } else if key.matches("enter") {
                 let action = {
                     let state = self.state.borrow();
@@ -1284,6 +1588,9 @@ impl Ui {
             return;
         }
 
+        if edits_text(key) {
+            self.clear_validation();
+        }
         if key.matches("escape") {
             if self.form_dirty() {
                 self.show_confirm(
@@ -1319,8 +1626,8 @@ impl Ui {
             if keys.contains(&RowKey::Password) {
                 self.secret_value
                     .set(&crate::commands::write::generate_password());
-                self.modal_help
-                    .set_text("generated password   enter next   ctrl+s review   esc cancel");
+                self.app.request_redraw();
+                self.clear_validation();
                 cx.stop_propagation();
             }
             return;
@@ -1355,25 +1662,31 @@ impl Ui {
     }
 
     fn back_to_form(&self) {
-        if let Some(form) = self.state.borrow_mut().form.as_mut() {
+        let (kind, focus) = {
+            let mut state = self.state.borrow_mut();
+            state.confirm = None;
+            let Some(form) = state.form.as_mut() else {
+                return;
+            };
             form.review = None;
             form.prepared = None;
             form.error = None;
-        }
+            (form.kind, form.focus)
+        };
+        self.modal_title.set_text(kind.title());
+        self.modal_body.set_text("");
         self.modal_body.visible(false);
-        self.modal_band.visible(true);
         self.modal_error.visible(false);
-        self.modal_help
-            .set_text("enter next   ctrl+s review   esc cancel");
+        self.render_form_band();
+        for row in &self.rows {
+            row.view.visible(false);
+        }
         for key in self.visible_keys() {
             self.rows[key.index()].view.visible(true);
         }
-        let focus = self
-            .state
-            .borrow()
-            .form
-            .as_ref()
-            .map_or(0, |form| form.focus);
+        // Focus sets the field labels and lays out the window for that focus;
+        // the scroll follows the layout so the focused field is on screen.
+        self.apply_layout();
         self.focus_form(focus);
     }
 
@@ -1392,29 +1705,67 @@ impl Ui {
             self.prepare_edit_values(kind, &password)
         };
         match result {
-            Ok((prepared, lines)) => {
+            Ok((prepared, review)) => {
                 for row in &self.rows {
                     row.view.visible(false);
                 }
-                self.modal_body.set_text(lines.join("\n"));
+                let spans = self.review_spans(&review);
+                self.modal_body.set_text(spans);
                 self.modal_body.visible(true);
                 self.modal_band.visible(false);
                 self.modal_error.visible(false);
-                self.modal_help.set_text("enter save   esc back");
                 if let Some(form) = self.state.borrow_mut().form.as_mut() {
-                    form.review = Some(lines);
+                    form.review = Some(review);
                     form.prepared = Some(prepared);
                     form.error = None;
                 }
+                self.apply_layout();
             }
             Err(error) => {
-                self.modal_error.set_text(error);
-                self.modal_error.visible(true);
+                self.render_form_band();
+                self.modal_error.set_text(error.clone());
+                if let Some(form) = self.state.borrow_mut().form.as_mut() {
+                    form.error = Some(error);
+                }
+                self.apply_layout();
             }
         }
     }
 
-    fn prepare_passkey_import(&self) -> std::result::Result<(PreparedForm, Vec<String>), String> {
+    /// The review summary as styled spans: a heading, then a label column
+    /// shared by every row, and `(empty)` where a value is missing.
+    fn review_spans(&self, review: &Review) -> Vec<Span<'static>> {
+        let width = self.modal_text_width();
+        let label_width = review.label_width();
+        let value_width = width.saturating_sub(label_width).max(1);
+        let mut spans = vec![Span::raw(truncate(&review.heading, width))
+            .fg(self.tokens.text)
+            .bold()];
+        for (label, value) in &review.rows {
+            spans.push(Span::raw("\n"));
+            spans.push(Span::raw(format!("{label:<label_width$}")).fg(self.tokens.muted));
+            if value.is_empty() {
+                spans.push(Span::raw("(empty)").fg(self.tokens.muted));
+            } else {
+                // One line per row, so the summary never grows past the dialog
+                // and the last line always paints. The form behind it keeps the
+                // whole value.
+                spans.push(Span::raw(truncate(value, value_width)).fg(self.tokens.text));
+            }
+        }
+        spans
+    }
+
+    /// The action band while a form is open: one primary action on the right.
+    fn render_form_band(&self) {
+        self.modal_band_secondary.set_text("");
+        self.modal_band_primary
+            .set_text("review")
+            .fg(self.tokens.text);
+        self.modal_band.visible(true);
+    }
+
+    fn prepare_passkey_import(&self) -> std::result::Result<(PreparedForm, Review), String> {
         let path = std::path::PathBuf::from(self.field_value(RowKey::Site).trim());
         if path.as_os_str().is_empty() {
             return Err("A credential export file is required.".into());
@@ -1423,38 +1774,43 @@ impl Ui {
         let mut config = self.state.borrow().view.config.clone();
         let report = crate::commands::passkey::import_file(&paths, &mut config, &path, true)
             .map_err(|error| error.message().to_string())?;
-        let mut lines = vec![
-            "Import passkeys".to_string(),
-            format!("File     {}", path.display()),
-            format!("New      {}", report.imported.len()),
-            format!("Skipped  {}", report.skipped.len()),
+        let mut rows = vec![
+            ("File".to_string(), path.display().to_string()),
+            ("New".to_string(), report.imported.len().to_string()),
+            ("Skipped".to_string(), report.skipped.len().to_string()),
         ];
         for row in report.skipped.iter().take(4) {
-            lines.push(format!("  {} {}", row.rp_id, row.reason));
+            rows.push((
+                "Skipped why".to_string(),
+                format!("{} {}", row.rp_id, row.reason),
+            ));
         }
-        Ok((PreparedForm::PasskeyImport(path), lines))
+        Ok((
+            PreparedForm::PasskeyImport(path),
+            Review::new("Import passkeys", rows),
+        ))
     }
 
-    fn prepare_passkey_export(&self) -> std::result::Result<(PreparedForm, Vec<String>), String> {
+    fn prepare_passkey_export(&self) -> std::result::Result<(PreparedForm, Review), String> {
         let path = std::path::PathBuf::from(self.field_value(RowKey::Site).trim());
         if path.as_os_str().is_empty() {
             return Err("A destination file is required.".into());
         }
-        let mut lines = vec![
-            "Export passkeys".to_string(),
-            format!("File     {}", path.display()),
-        ];
+        let mut rows = vec![("File".to_string(), path.display().to_string())];
         if path.exists() {
-            lines.push("This file exists and will be overwritten.".into());
+            rows.push(("Overwrites".to_string(), "yes".to_string()));
         }
-        Ok((PreparedForm::PasskeyExport(path), lines))
+        Ok((
+            PreparedForm::PasskeyExport(path),
+            Review::new("Export passkeys", rows),
+        ))
     }
 
     fn prepare_add(
         &self,
         kind: FormKind,
         password: &str,
-    ) -> std::result::Result<(PreparedForm, Vec<String>), String> {
+    ) -> std::result::Result<(PreparedForm, Review), String> {
         match kind {
             FormKind::AddLogin => {
                 if password.is_empty() {
@@ -1480,19 +1836,23 @@ impl Ui {
                     password,
                 )
                 .map_err(|error| error.message().to_string())?;
-                let lines = vec![
-                    "Create a login".to_string(),
-                    format!("Name      {}", add.entry.display_name()),
-                    format!("Site      {}", self.field_value(RowKey::Site)),
-                    format!("Username  {}", self.field_value(RowKey::Username)),
-                    format!("Password  {} characters", password.chars().count()),
-                    if spec.is_some() {
-                        "One-time code  set".to_string()
-                    } else {
-                        "One-time code  none".to_string()
-                    },
-                ];
-                Ok((PreparedForm::Add(Box::new(add)), lines))
+                let review = Review::new(
+                    "Create a login",
+                    vec![
+                        ("Name".to_string(), add.entry.display_name()),
+                        ("Site".to_string(), self.field_value(RowKey::Site)),
+                        ("Username".to_string(), self.field_value(RowKey::Username)),
+                        (
+                            "Password".to_string(),
+                            format!("{} characters", password.chars().count()),
+                        ),
+                        (
+                            "One-time code".to_string(),
+                            if spec.is_some() { "set" } else { "none" }.to_string(),
+                        ),
+                    ],
+                );
+                Ok((PreparedForm::Add(Box::new(add)), review))
             }
             FormKind::AddWifi => {
                 if password.is_empty() {
@@ -1501,28 +1861,34 @@ impl Ui {
                 let add =
                     crate::commands::write::prepare_wifi(&self.field_value(RowKey::Site), password)
                         .map_err(|error| error.message().to_string())?;
-                let lines = vec![
-                    "Create a Wi-Fi network".to_string(),
-                    format!("Network   {}", add.entry.display_name()),
-                    format!("Password  {} characters", password.chars().count()),
-                ];
-                Ok((PreparedForm::Add(Box::new(add)), lines))
+                let review = Review::new(
+                    "Create a Wi-Fi network",
+                    vec![
+                        ("Network".to_string(), add.entry.display_name()),
+                        (
+                            "Password".to_string(),
+                            format!("{} characters", password.chars().count()),
+                        ),
+                    ],
+                );
+                Ok((PreparedForm::Add(Box::new(add)), review))
             }
             FormKind::AddNote => {
-                let add = crate::commands::write::prepare_note(
-                    &self.field_value(RowKey::Title),
-                    &self.field_value(RowKey::Notes),
-                )
-                .map_err(|error| error.message().to_string())?;
-                let lines = vec![
-                    "Create a note".to_string(),
-                    format!("Title  {}", add.entry.display_name()),
-                    format!(
-                        "Body   {} characters",
-                        self.field_value(RowKey::Notes).chars().count()
-                    ),
-                ];
-                Ok((PreparedForm::Add(Box::new(add)), lines))
+                let notes = self.field_value(RowKey::Notes);
+                let add =
+                    crate::commands::write::prepare_note(&self.field_value(RowKey::Title), &notes)
+                        .map_err(|error| error.message().to_string())?;
+                let review = Review::new(
+                    "Create a note",
+                    vec![
+                        ("Title".to_string(), add.entry.display_name()),
+                        (
+                            kind.label(RowKey::Notes).to_string(),
+                            format!("{} lines", line_count(&notes)),
+                        ),
+                    ],
+                );
+                Ok((PreparedForm::Add(Box::new(add)), review))
             }
             _ => Err("This form cannot create an item.".into()),
         }
@@ -1532,7 +1898,7 @@ impl Ui {
         &self,
         kind: FormKind,
         password: &str,
-    ) -> std::result::Result<(PreparedForm, Vec<String>), String> {
+    ) -> std::result::Result<(PreparedForm, Review), String> {
         let (entry_id, original, totp_input, title, notes) = {
             let state = self.state.borrow();
             let form = state
@@ -1557,28 +1923,35 @@ impl Ui {
         };
         let mut request = crate::commands::write::EditRequest::default();
         let keys = kind.rows();
-        let mut lines = vec![kind.title().to_lowercase()];
+        let mut rows = Vec::new();
         if keys.contains(&RowKey::Title) && title != original.0 {
             request.title = Some((!title.trim().is_empty()).then_some(title.clone()));
-            lines.push(format!("Title  {title}"));
+            rows.push(("Title".to_string(), title));
         }
         if keys.contains(&RowKey::Notes) && notes != original.1 {
             request.notes = Some((!notes.is_empty()).then_some(notes.clone()));
-            lines.push(format!("Body   {} characters", notes.chars().count()));
+            rows.push((
+                kind.label(RowKey::Notes).to_string(),
+                format!("{} lines", line_count(&notes)),
+            ));
         }
         if keys.contains(&RowKey::Password) && !password.is_empty() {
             request.password = Some(password.to_string());
-            lines.push(format!("Password  {} characters", password.chars().count()));
+            rows.push((
+                "Password".to_string(),
+                format!("{} characters", password.chars().count()),
+            ));
         }
         if keys.contains(&RowKey::Totp) && !totp_input.trim().is_empty() {
             let spec = crate::totp::parse_spec(&totp_input)
                 .map_err(|error| error.message().to_string())?;
             request.totp = Some(Some(spec));
-            lines.push("One-time code  set".to_string());
+            rows.push(("One-time code".to_string(), "set".to_string()));
         }
-        if lines.len() == 1 {
+        if rows.is_empty() {
             return Err("Nothing changed.".into());
         }
+        let heading = sentence_case(kind.title());
         let paths = self.state.borrow().view.paths.clone();
         let mut config = self.state.borrow().view.config.clone();
         let prepared = crate::commands::write::prepare_edit(
@@ -1590,7 +1963,10 @@ impl Ui {
         )
         .map_err(|error| error.message().to_string())?
         .ok_or_else(|| "Nothing changed.".to_string())?;
-        Ok((PreparedForm::Edit(Box::new(prepared)), lines))
+        Ok((
+            PreparedForm::Edit(Box::new(prepared)),
+            Review::new(heading, rows),
+        ))
     }
 
     fn commit_prepared(&self) {
@@ -1655,13 +2031,12 @@ impl Ui {
                 }
                 self.modal_body.visible(false);
                 self.modal_error.set_text(error.message());
-                self.modal_error.visible(true);
-                self.modal_help
-                    .set_text("enter next   ctrl+s review   esc cancel");
+                self.render_form_band();
                 let focus = {
                     let mut state = self.state.borrow_mut();
                     state.form.as_mut().map(|form| {
                         form.review = None;
+                        form.error = Some(error.message().to_string());
                         form.focus
                     })
                 };
@@ -1687,6 +2062,10 @@ impl Ui {
                     .is_some_and(|form| form.review.is_some()),
             )
         };
+        if self.state.borrow().palette_open {
+            self.close_palette();
+            return;
+        }
         if !modal_open {
             return;
         }
@@ -1713,6 +2092,29 @@ impl Ui {
         }
     }
 
+    /// `ctrl+c` closes the top dialog without the discard prompt; at the base
+    /// screen it quits (see `key`).
+    fn force_close(&self) {
+        let state = self.state.borrow();
+        let confirm = state
+            .confirm
+            .as_ref()
+            .map(|confirm| matches!(confirm.action, PendingAction::DiscardForm));
+        let modal_open = state.modal_open;
+        drop(state);
+        if let Some(discard) = confirm {
+            if discard {
+                self.back_to_form();
+            } else {
+                self.close_modal();
+            }
+            return;
+        }
+        if modal_open {
+            self.close_modal();
+        }
+    }
+
     fn close_modal(&self) {
         {
             let mut state = self.state.borrow_mut();
@@ -1723,6 +2125,7 @@ impl Ui {
             state.auth = None;
         }
         self.overlay.visible(false);
+        self.modal_body.set_text("");
         self.modal_body.visible(false);
         self.modal_band.visible(false);
         self.modal_error.visible(false);
@@ -1744,7 +2147,6 @@ impl Ui {
     }
 
     fn show_confirm(&self, title: &str, body: &str, action: PendingAction) {
-        let discard = matches!(action, PendingAction::DiscardForm);
         let focus_target = self.current_focus();
         {
             let mut state = self.state.borrow_mut();
@@ -1760,33 +2162,101 @@ impl Ui {
         self.modal_title.set_text(title);
         self.modal_body.set_text(body);
         self.modal_body.visible(true);
-        self.modal_band.visible(false);
         self.modal_error.visible(false);
-        self.modal_help.set_text(if discard {
-            "enter keep editing   right discard   esc keep"
-        } else {
-            "enter cancel   right choose   esc cancel"
-        });
         for row in &self.rows {
             row.view.visible(false);
         }
         self.overlay.visible(true);
+        self.render_confirm();
         self.apply_layout();
     }
 
-    fn refresh_confirm(&self, armed: bool) {
-        let discard = self
+    /// The two actions a confirm offers. The safe one starts focused, so Enter
+    /// cancels until the deliberate action is chosen.
+    fn render_confirm(&self) {
+        let Some(confirm) = self
             .state
             .borrow()
             .confirm
             .as_ref()
-            .is_some_and(|confirm| matches!(confirm.action, PendingAction::DiscardForm));
-        self.modal_help.set_text(match (discard, armed) {
-            (true, true) => "enter discard   left keep   esc keep",
-            (true, false) => "enter keep editing   right discard   esc keep",
-            (false, true) => "enter confirm   left back   esc cancel",
-            (false, false) => "enter cancel   right choose   esc cancel",
-        });
+            .map(|confirm| (confirm.action.clone(), confirm.armed))
+        else {
+            return;
+        };
+        let (action, armed) = confirm;
+        let (secondary, primary, danger) = match action {
+            PendingAction::DiscardForm => ("keep", "discard", true),
+            PendingAction::Trash { .. } => ("cancel", "move to trash", true),
+            PendingAction::Restore { .. } => ("cancel", "restore", false),
+            PendingAction::Resolve { local, .. } => (
+                "cancel",
+                if local { "keep local" } else { "take remote" },
+                false,
+            ),
+            PendingAction::GroupRemove { .. } => ("cancel", "remove", true),
+        };
+        let primary_colour = if danger {
+            self.tokens.error
+        } else {
+            self.tokens.text
+        };
+        self.modal_band_secondary
+            .set_text(if armed {
+                secondary.to_string()
+            } else {
+                format!("[{secondary}]")
+            })
+            .fg(if armed {
+                self.tokens.muted
+            } else {
+                self.tokens.text
+            });
+        self.modal_band_primary
+            .set_text(if armed {
+                format!("[{primary}]")
+            } else {
+                primary.to_string()
+            })
+            .fg(if armed {
+                primary_colour
+            } else {
+                self.tokens.muted
+            });
+        self.modal_band.visible(true);
+    }
+
+    fn refresh_confirm(&self, armed: bool) {
+        if let Some(confirm) = self.state.borrow_mut().confirm.as_mut() {
+            confirm.armed = armed;
+        }
+        self.render_confirm();
+    }
+
+    /// A click on the band runs the action under the pointer: the safe action
+    /// on the left half, the primary on the right.
+    fn band_click(&self, event: &MouseEvent) {
+        let confirm = {
+            let state = self.state.borrow();
+            state.confirm.as_ref().map(|confirm| confirm.action.clone())
+        };
+        let Some(action) = confirm else {
+            self.review_form();
+            return;
+        };
+        let rect = self.modal_band.rect();
+        let x = f64::from(event.x);
+        let primary = x >= rect.screen_x + f64::from(rect.width) / 2.0;
+        if primary {
+            self.refresh_confirm(true);
+            self.execute_action(action);
+        } else {
+            self.refresh_confirm(false);
+            if matches!(action, PendingAction::DiscardForm) {
+                self.back_to_form();
+            } else {
+                self.close_modal();
+            }
+        }
     }
 
     fn execute_action(&self, action: PendingAction) {
@@ -1929,10 +2399,8 @@ impl Ui {
         for row in &self.rows {
             row.view.visible(false);
         }
-        self.apply_layout();
-        self.modal_body.visible(false);
         self.modal_error.visible(false);
-        let (step, busy, error, anisette, account, password, code, escrow, join_only) = {
+        let (step, busy, anisette, account, password, code, escrow, join_only) = {
             let state = self.state.borrow();
             let Some(auth) = state.auth.as_ref() else {
                 return;
@@ -1940,7 +2408,6 @@ impl Ui {
             (
                 auth.step,
                 auth.busy,
-                auth.error.clone(),
                 auth.anisette.clone(),
                 auth.account.clone(),
                 auth.password.clone(),
@@ -1949,19 +2416,19 @@ impl Ui {
                 auth.join_only,
             )
         };
-        if let Some(error) = error {
-            self.modal_error.set_text(error);
-            self.modal_error.visible(true);
-        }
         if busy {
             self.modal_title.set_text("CONTACTING APPLE");
-            self.modal_body
-                .set_text("Signing in. This can take a few seconds.\n\nEsc cancels the display; the request may still finish.");
+            self.modal_body.set_text("Signing in. This can take a few seconds.\n\nEsc cancels the display; the request may still finish.");
             self.modal_body.visible(true);
-            self.modal_help.set_text("esc cancel");
+            self.apply_layout();
             return;
         }
-        self.modal_title.set_text("APPLE SIGN IN");
+        self.modal_title.set_text(match step {
+            AuthStep::Anisette => "APPLE SIGN IN · 1 of 3",
+            AuthStep::Account => "APPLE SIGN IN · 2 of 3",
+            AuthStep::Password | AuthStep::TwoFactor => "APPLE SIGN IN · 3 of 3",
+            _ => "APPLE SIGN IN",
+        });
         let (key, label, value, secret) = match step {
             AuthStep::Anisette => (RowKey::Site, "Anisette URL (optional)", anisette, false),
             AuthStep::Account => (RowKey::Site, "Apple ID", account, false),
@@ -1976,15 +2443,17 @@ impl Ui {
                 "Joining spends one of your escrow attempts. The keychain becomes readable once the trust is joined.",
             );
             self.modal_body.visible(true);
-            self.modal_help.set_text("enter join   esc skip");
+            self.apply_layout();
             return;
         }
         let row = &self.rows[key.index()];
         row.view.visible(true);
-        row.label.set_text(label);
+        // The dialog sets its own label colour instead of inheriting the
+        // colour the form left on the row.
+        Self::set_row_label(row, label, true);
+        row.label.fg(self.tokens.text);
         if secret {
             self.secret_value.set(&value);
-            self.secret.focus();
         } else if let Some(input) = &row.input {
             input.set_value(&value);
             // Select the prefilled account or URL so the first keystroke
@@ -1996,9 +2465,7 @@ impl Ui {
                 AuthStep::TwoFactor => "6-digit code",
                 _ => "",
             });
-            input.focus();
         }
-        self.modal_help.set_text("enter continue   esc cancel");
         self.modal_body.set_text(match step {
             AuthStep::Escrow if !join_only => {
                 "After sign-in, joining the trust spends one of your escrow attempts. Press Esc to skip."
@@ -2009,6 +2476,81 @@ impl Ui {
             _ => "",
         });
         self.modal_body.visible(matches!(step, AuthStep::Escrow));
+        // Lay the dialog out before moving focus into the field: a widget that
+        // is still hidden from the last frame cannot take focus.
+        self.apply_layout();
+        if secret {
+            self.secret.focus();
+        } else if let Some(input) = &row.input {
+            input.focus();
+        }
+    }
+
+    /// Escape in the sign-in dialog steps back one step while the current step
+    /// has input, and closes otherwise. The typed value is kept for the return
+    /// trip.
+    fn auth_back(&self) {
+        let (step, value) = {
+            let state = self.state.borrow();
+            let Some(auth) = state.auth.as_ref() else {
+                return;
+            };
+            let value = match auth.step {
+                AuthStep::Anisette | AuthStep::Account | AuthStep::TwoFactor => {
+                    self.field_value(RowKey::Site)
+                }
+                AuthStep::Password => self.secret_value.value(),
+                AuthStep::Escrow => self.secret_value.value(),
+                AuthStep::JoinConfirm => String::new(),
+            };
+            (auth.step, value)
+        };
+        let previous = match step {
+            AuthStep::Account => Some(AuthStep::Anisette),
+            AuthStep::Password => Some(AuthStep::Account),
+            AuthStep::TwoFactor => Some(AuthStep::Password),
+            AuthStep::Escrow => Some(AuthStep::Password),
+            AuthStep::JoinConfirm => Some(AuthStep::Escrow),
+            AuthStep::Anisette => None,
+        };
+        let busy = self
+            .state
+            .borrow()
+            .auth
+            .as_ref()
+            .is_some_and(|auth| auth.busy);
+        if busy {
+            self.close_modal();
+            return;
+        }
+        if let Some(previous) = previous.filter(|_| !value.trim().is_empty()) {
+            {
+                let mut state = self.state.borrow_mut();
+                let Some(auth) = state.auth.as_mut() else {
+                    return;
+                };
+                match step {
+                    AuthStep::Account => auth.account = value,
+                    AuthStep::Password => auth.password = value,
+                    AuthStep::TwoFactor => {
+                        auth.code = value;
+                        auth.flow = None;
+                    }
+                    AuthStep::Escrow => auth.escrow = value,
+                    AuthStep::JoinConfirm | AuthStep::Anisette => {}
+                }
+                auth.step = previous;
+                auth.busy = false;
+                auth.error = None;
+            }
+            self.render_auth();
+            return;
+        }
+        let join_confirm = step == AuthStep::JoinConfirm;
+        self.close_modal();
+        if join_confirm {
+            self.start_sync(false);
+        }
     }
 
     fn auth_submit(&self) {
@@ -2497,8 +3039,7 @@ impl Ui {
         self.modal_body.visible(true);
         self.modal_error.visible(false);
         self.modal_title.set_text("ADD TO GROUP");
-        self.modal_help
-            .set_text("up / down   enter add   esc cancel");
+        self.apply_layout();
     }
 
     fn picker_move(&self, step: isize) {
@@ -2654,20 +3195,43 @@ impl Ui {
             DashboardPhase::Ready => "signed in",
         };
         let status = format!("{account} · {phase}");
+        let items: usize = dashboard.counts.iter().map(|(_, count)| count).sum();
         let counts = count_lines(&dashboard.counts, (state.size.0.saturating_sub(4)).max(20));
-        let needle = state.query.to_lowercase();
-        let recents = dashboard
-            .recents
-            .iter()
-            .filter(|row| {
-                needle.is_empty()
-                    || row.title.to_lowercase().contains(&needle)
-                    || row.subtitle.to_lowercase().contains(&needle)
-            })
-            .map(|row| {
-                Line::item(row.title.clone(), row.subtitle.clone()).with_right(row.trailing.clone())
-            })
-            .collect::<Vec<_>>();
+        let query = if state.palette_open {
+            String::new()
+        } else {
+            state.query.trim().to_string()
+        };
+        let (recents, heading, empty) = if query.is_empty() {
+            let recents = dashboard
+                .recents
+                .iter()
+                .map(|row| {
+                    Line::item(row.title.clone(), row.subtitle.clone())
+                        .with_right(row.trailing.clone())
+                })
+                .collect::<Vec<_>>();
+            let empty = if items == 0 {
+                "No items yet · ctrl+p to add an item"
+            } else {
+                "No recent items · ctrl+p to add an item"
+            };
+            (recents, "Recent".to_string(), empty.to_string())
+        } else {
+            let recents = state
+                .search_hits
+                .iter()
+                .map(|hit| {
+                    Line::item(hit.row.title.clone(), search::subtitle(hit))
+                        .with_right(hit.row.trailing.clone())
+                })
+                .collect::<Vec<_>>();
+            (
+                recents,
+                "Results".to_string(),
+                format!("No matches for \"{query}\""),
+            )
+        };
         let selected = if state.focus == FocusTarget::List && !recents.is_empty() {
             Some(state.recent_selected.min(recents.len() - 1))
         } else {
@@ -2680,7 +3244,8 @@ impl Ui {
             warnings: dashboard.warnings,
             recents,
             selected,
-            empty: "No items yet · press / to add one".into(),
+            heading,
+            empty,
         }
     }
 
@@ -2698,16 +3263,16 @@ impl Ui {
         } else {
             None
         };
-        let detail = state
+        let detail_fields = state
             .rows
             .get(state.selected)
-            .map(|row| {
-                row.detail_rows(Utc::now(), state.revealed)
-                    .into_iter()
-                    .map(|(label, value)| (short_label(&label), value))
-                    .collect()
-            })
+            .map(|row| super::fields::fields(row, Utc::now(), state.revealed))
             .unwrap_or_default();
+        let detail = detail_fields
+            .iter()
+            .map(|field| (short_label(&field.label), field.value.clone()))
+            .collect();
+        let detail_numbers = detail_fields.iter().map(|field| field.number).collect();
         let title = state
             .rows
             .get(state.selected)
@@ -2722,10 +3287,25 @@ impl Ui {
             items,
             selected: state.selected,
             current,
-            empty: format!("No {} yet", state.category.label().to_lowercase()),
+            empty: {
+                // While the palette is open its query is not the vault's, so
+                // the browser behind it keeps describing the saved query.
+                let query = if state.palette_open {
+                    &state.palette_backup
+                } else {
+                    &state.query
+                };
+                if query.trim().is_empty() {
+                    format!("No {} yet", state.category.label().to_lowercase())
+                } else {
+                    format!("No matches for \"{}\"", query.trim())
+                }
+            },
             detail,
+            detail_numbers,
             detail_title: title,
             detail_scroll: state.detail_scroll,
+            detail_focused: state.focus == FocusTarget::Detail,
         }
     }
 
@@ -2779,9 +3359,28 @@ impl Ui {
             ..PageModel::default()
         };
         match screen {
-            Screen::Dashboard => model.home = self.home_model(),
+            Screen::Dashboard => {
+                if !palette_open {
+                    let dashboard = self.state.borrow().view.dashboard(Utc::now());
+                    let hits = {
+                        let state = self.state.borrow();
+                        let query = state.query.trim();
+                        if query.is_empty() {
+                            Vec::new()
+                        } else {
+                            search::search(&state.view, query, 8)
+                        }
+                    };
+                    let mut state = self.state.borrow_mut();
+                    state.recents = dashboard.recents;
+                    state.search_hits = hits;
+                    let visible = active_recent_len(&state);
+                    state.recent_selected = state.recent_selected.min(visible.saturating_sub(1));
+                }
+                model.home = self.home_model();
+            }
             Screen::Browser => {
-                {
+                if !palette_open {
                     let mut state = self.state.borrow_mut();
                     let rows = state.category.rows(&state.view, &state.query);
                     state.selected = state.selected.min(rows.len().saturating_sub(1));
@@ -2809,49 +3408,95 @@ impl Ui {
             Screen::Dashboard => "apw".to_string(),
             Screen::Help => "help".to_string(),
             Screen::Browser => {
-                let mut text = format!("vault / {}", state.category.label());
+                let compact = width < 50;
+                let mut text = if compact {
+                    state.category.label().to_string()
+                } else {
+                    format!("vault / {}", state.category.label())
+                };
                 if !state.query.is_empty() && !state.palette_open {
-                    text.push_str(" / ");
-                    text.push_str(&state.query);
+                    if compact {
+                        text = state.query.clone();
+                    } else {
+                        text.push_str(" / ");
+                        text.push_str(&state.query);
+                    }
                 }
                 text
             }
         };
-        let wide = width >= 60;
-        let mut groups: Vec<&str> = match state.screen {
-            Screen::Dashboard if wide => vec!["type to search", "ctrl+p commands", "tab focus"],
-            Screen::Dashboard => vec!["type search", "ctrl+p commands", "tab focus"],
-            Screen::Browser => vec!["↑↓ move", "enter open", "/ commands", "esc back"],
-            Screen::Help => vec!["↑↓ scroll", "enter close", "esc back"],
+        let location = if state.palette_open {
+            "commands".to_string()
+        } else {
+            location
         };
-        if state.syncing {
-            groups.push("syncing");
+        let scope = if state.modal_open {
+            if state.confirm.is_some() {
+                keys::Footer::Confirm
+            } else {
+                keys::Footer::Form
+            }
+        } else if state.palette_open {
+            keys::Footer::Palette
+        } else {
+            match (state.screen, state.focus) {
+                (Screen::Help, _) => keys::Footer::Help,
+                // The dashboard rows are search results, not vault rows: the
+                // vault actions have nothing to act on there.
+                (Screen::Dashboard, FocusTarget::List) => keys::Footer::Results,
+                (Screen::Browser, FocusTarget::List) => keys::Footer::List,
+                (Screen::Browser, FocusTarget::Detail) => keys::Footer::Detail,
+                _ => keys::Footer::Composer,
+            }
+        };
+        // The location widget and the hint budget must use one width, including
+        // the 2-cell gap between them, or a pair is admitted for a narrower
+        // view and the Text drops its label.
+        let mut location_limit = (width / 2).min(28).saturating_sub(2).max(3);
+        if width < 50 && !state.query.is_empty() && !state.palette_open {
+            location_limit = location_limit.min(12);
         }
-        let location = truncate(&location, (width / 2).min(28));
+        let location = truncate(&location, location_limit);
+        let cells = location.chars().count();
         let available = width
             .saturating_sub(4)
-            .saturating_sub(location.chars().count() + 2);
+            .saturating_sub(cells + 2)
+            .saturating_sub(2);
+        let pairs = keys::footer_pairs(scope);
         let mut hints = String::new();
-        for group in groups {
-            let candidate = if hints.is_empty() {
-                group.to_string()
+        if !state.query.trim().is_empty() && !state.palette_open && state.screen != Screen::Help {
+            let count = if state.screen == Screen::Dashboard {
+                active_recent_len(&state)
             } else {
-                format!("{hints} · {group}")
+                state.rows.len()
             };
-            if candidate.chars().count() <= available {
-                hints = candidate;
+            let count = format!("{count} result{}", if count == 1 { "" } else { "s" });
+            let tail = keys::fit_hints(&pairs, available.saturating_sub(count.chars().count() + 3));
+            // The count earns its space only when a whole pair still fits
+            // beside it.
+            if !tail.is_empty() {
+                hints = format!("{count} · {tail}");
+            }
+        }
+        if hints.is_empty() {
+            hints = keys::fit_hints(&pairs, available);
+        }
+        if state.syncing {
+            let addition = if hints.is_empty() {
+                "syncing".to_string()
             } else {
-                if hints.is_empty() {
-                    hints = truncate(group, available);
-                }
-                break;
+                format!("{hints} · syncing")
+            };
+            if addition.chars().count() <= available {
+                hints = addition;
             }
         }
         drop(state);
-        self.location.set_text(location);
+        self.location
+            .width(Length::Cells((cells + 2) as f32))
+            .set_text(location);
         self.hints.set_text(hint_content(&hints, &self.tokens));
     }
-
     fn set_query(&self, query: String) {
         let palette_open = self.state.borrow().palette_open;
         if palette_open {
@@ -2865,24 +3510,11 @@ impl Ui {
             self.refresh_footer();
             return;
         }
-        if let Some(rest) = query.strip_prefix('/') {
-            {
-                let mut state = self.state.borrow_mut();
-                state.palette_open = true;
-                state.query = rest.to_string();
-                state.palette_selected = 0;
-            }
-            self.prompt.set_value(rest);
-            self.refresh_palette();
-            self.refresh_page();
-            self.apply_layout();
-            self.refresh_footer();
-            return;
-        }
         {
             let mut state = self.state.borrow_mut();
             state.query = query;
             state.selected = 0;
+            state.recent_selected = 0;
         }
         self.refresh_page();
         self.refresh_footer();
@@ -2893,34 +3525,72 @@ impl Ui {
             let state = self.state.borrow();
             state.query.trim_start_matches('/').trim().to_lowercase()
         };
+        // Every word must land somewhere, so `add note` or `sync force` match
+        // the command they name instead of needing one exact substring.
+        let mut tokens = term
+            .split_whitespace()
+            .filter(|token| !token.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        // `list notes` is how people ask for the Notes list, but no command
+        // description contains the word `list`; treat it as a leading verb.
+        if tokens.len() > 1 && tokens[0] == "list" {
+            tokens.remove(0);
+        }
+        let term = tokens.join(" ");
+        let tokens = tokens.iter().map(String::as_str).collect::<Vec<_>>();
+        let group_of = |command: &Command| match command.category() {
+            Some(category) => category.index() + 1,
+            None => CATEGORIES.len() + 1,
+        };
         let mut ranked = COMMANDS
             .iter()
             .copied()
-            .filter(|command| {
-                command.name().contains(&term)
-                    || command.description().to_lowercase().contains(&term)
-                    || command
-                        .category()
-                        .is_some_and(|category| category.label().to_lowercase().contains(&term))
+            .enumerate()
+            .filter(|(_, command)| {
+                let name = command.name().to_lowercase();
+                let description = command.description().to_lowercase();
+                let category = command
+                    .category()
+                    .map(|category| category.label().to_lowercase())
+                    .unwrap_or_default();
+                tokens.iter().all(|token| {
+                    name.contains(token) || description.contains(token) || category.contains(token)
+                })
             })
-            .map(|command| {
+            .map(|(order, command)| {
                 let name = command.name();
-                let rank = if name == term {
+                let lower = name.to_lowercase();
+                let rank = if lower == term {
                     0
-                } else if name.starts_with(&term) {
+                } else if lower.starts_with(&term) {
                     1
-                } else if name.contains(&term) {
+                } else if lower.contains(&term) {
                     2
                 } else {
                     3
                 };
-                (rank, command)
+                (group_of(&command), rank, order, name, command)
             })
             .collect::<Vec<_>>();
-        ranked.sort_by_key(|(rank, _)| *rank);
+        // One contiguous section per label: a group sorts by its best match,
+        // then by its place in the category strip, then by rank and the
+        // original command order.
+        let mut best = [usize::MAX; CATEGORIES.len() + 2];
+        for (group, rank, _, _, _) in &ranked {
+            let slot = &mut best[*group];
+            *slot = (*slot).min(*rank);
+        }
+        ranked.sort_by(|a, b| {
+            best[a.0]
+                .cmp(&best[b.0])
+                .then(a.0.cmp(&b.0))
+                .then(a.1.cmp(&b.1))
+                .then(a.2.cmp(&b.2))
+        });
         let commands = ranked
             .into_iter()
-            .map(|(_, command)| command)
+            .map(|(_, _, _, _, command)| command)
             .collect::<Vec<_>>();
         let count = commands.len();
         {
@@ -2980,13 +3650,19 @@ impl Ui {
     }
 
     fn close_palette(&self) {
-        self.state.borrow_mut().palette_open = false;
-        self.prompt.set_value("");
-        self.set_query(String::new());
-        self.apply_layout();
-        self.refresh_page();
-        self.refresh_footer();
-        self.prompt.focus();
+        let (backup, focus) = {
+            let state = self.state.borrow();
+            (state.palette_backup.clone(), state.palette_focus)
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.palette_open = false;
+            state.query = backup.clone();
+            state.palette_selected = 0;
+        }
+        self.prompt.set_value(&backup);
+        self.focus(focus);
+        self.refresh();
     }
 
     fn jump_palette_group(&self, step: isize) {
@@ -3077,6 +3753,8 @@ impl Ui {
                 {
                     let mut state = self.state.borrow_mut();
                     state.help_return = state.screen;
+                    state.help_focus = state.focus;
+                    state.help_scroll = 0;
                     state.screen = Screen::Help;
                 }
                 self.refresh();
@@ -3088,8 +3766,28 @@ impl Ui {
                 self.focus(FocusTarget::Composer);
             }
             Command::Get => {
-                self.state.borrow_mut().screen = Screen::Browser;
+                let wanted = {
+                    let state = self.state.borrow();
+                    state.rows.get(state.selected).map(|row| row.title.clone())
+                };
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.screen = Screen::Browser;
+                    state.query.clear();
+                }
+                self.prompt.set_value("");
                 self.refresh();
+                if let Some(title) = wanted {
+                    if let Some(index) = self
+                        .state
+                        .borrow()
+                        .rows
+                        .iter()
+                        .position(|row| row.title == title)
+                    {
+                        self.state.borrow_mut().selected = index;
+                    }
+                }
                 let index = self.state.borrow().selected;
                 self.activate_row(index);
             }
@@ -3099,10 +3797,13 @@ impl Ui {
                         let mut state = self.state.borrow_mut();
                         state.screen = Screen::Browser;
                         state.category = category;
+                        state.query.clear();
                         state.selected = 0;
                         state.detail_open = false;
+                        state.detail_scroll = 0;
                         state.revealed = false;
                     }
+                    self.prompt.set_value("");
                     self.save_category(category);
                     self.refresh();
                     self.focus(FocusTarget::List);
@@ -3120,6 +3821,8 @@ impl Ui {
             state.category = category;
             state.selected = 0;
             state.revealed = false;
+            state.detail_open = false;
+            state.detail_scroll = 0;
         }
         self.save_category(category);
         self.refresh_page();
@@ -3153,6 +3856,7 @@ impl Ui {
                 state.revealed = false;
             }
             state.selected = index;
+            state.detail_scroll = 0;
         }
         self.refresh_page();
     }
@@ -3198,6 +3902,37 @@ impl Ui {
         false
     }
 
+    fn copy_number(&self, number: u8) -> bool {
+        let (row, reveal) = {
+            let state = self.state.borrow();
+            (state.rows.get(state.selected).cloned(), state.revealed)
+        };
+        let Some(row) = row else {
+            return false;
+        };
+        let fields = fields::fields(&row, Utc::now(), reveal);
+        let Some(field) = fields.iter().find(|field| field.number == Some(number)) else {
+            self.set_notice(Some(format!("no field {number} to copy")), true);
+            return false;
+        };
+        let Some(kind) = field.copy else {
+            return false;
+        };
+        let Some(value) = fields::row_value(kind, &row) else {
+            self.set_notice(
+                Some(format!("the {} is empty", field.label.to_lowercase())),
+                true,
+            );
+            return false;
+        };
+        self.app.copy_to_clipboard(&value);
+        self.set_notice(
+            Some(format!("copied the {}", field.label.to_lowercase())),
+            false,
+        );
+        true
+    }
+
     fn reveal_password(&self) {
         let Some(entry) = self.selected_entry() else {
             return;
@@ -3205,8 +3940,15 @@ impl Ui {
         if entry.password.is_none() {
             return;
         }
-        self.state.borrow_mut().revealed = true;
+        {
+            let mut state = self.state.borrow_mut();
+            state.revealed = true;
+            state.detail_open = true;
+        }
+        self.apply_layout();
+        self.focus(FocusTarget::Detail);
         self.refresh_page();
+        self.set_notice(Some("password shown for 20 seconds".into()), false);
         let ui = self.clone();
         self.app.set_timeout(Duration::from_secs(20), move |_cx| {
             ui.state.borrow_mut().revealed = false;
@@ -3287,12 +4029,17 @@ impl Ui {
     fn set_notice(&self, text: Option<String>, error: bool) {
         match text {
             Some(text) => {
-                self.toast_text.set_text(text).fg(if error {
-                    self.tokens.error
-                } else {
-                    self.tokens.text
-                });
+                let width = self.state.borrow().size.0.saturating_sub(6) as usize;
+                self.toast_text
+                    .set_text(truncate(&text, width))
+                    .fg(if error {
+                        self.tokens.error
+                    } else {
+                        self.tokens.text
+                    });
                 self.toast_more.set_text("");
+                self.location.visible(false);
+                self.hints.visible(false);
                 self.toast_start.fg(if error {
                     self.tokens.error
                 } else {
@@ -3304,31 +4051,61 @@ impl Ui {
                     self.tokens.info
                 });
                 self.toast.visible(true);
+                self.state.borrow_mut().toast_visible = true;
+                let generation = {
+                    let mut state = self.state.borrow_mut();
+                    state.toast_generation = state.toast_generation.wrapping_add(1);
+                    state.toast_generation
+                };
                 let ui = self.clone();
                 self.app.set_timeout(Duration::from_secs(5), move |_cx| {
-                    ui.toast.visible(false);
+                    let current = ui.state.borrow().toast_generation;
+                    if current == generation {
+                        ui.dismiss_toast();
+                    }
                 });
             }
             None => {
-                self.toast.visible(false);
+                self.dismiss_toast();
             }
         }
     }
 
+    fn dismiss_toast(&self) {
+        self.toast.visible(false);
+        {
+            let mut state = self.state.borrow_mut();
+            state.toast_visible = false;
+            state.toast_generation = state.toast_generation.wrapping_add(1);
+        }
+        self.apply_layout();
+    }
+
     fn open_recent(&self, index: usize) {
-        let Some(row) = self.state.borrow().recents.get(index).cloned() else {
-            return;
-        };
-        let category = match &row.source {
-            RowSource::Entry(entry) => match entry.kind {
-                crate::model::EntryKind::Note => Category::Notes,
-                crate::model::EntryKind::Wifi => Category::Wifi,
-                crate::model::EntryKind::Passkey => Category::Passkeys,
-                _ => Category::Logins,
-            },
-            RowSource::Group(_) => Category::Groups,
-            RowSource::Trash(_) => Category::Trash,
-            RowSource::Pending(_) => Category::Pending,
+        let (row, category) = {
+            let state = self.state.borrow();
+            if !state.query.trim().is_empty() {
+                let Some(hit) = state.search_hits.get(index) else {
+                    return;
+                };
+                (hit.row.clone(), hit.category)
+            } else {
+                let Some(row) = state.recents.get(index).cloned() else {
+                    return;
+                };
+                let category = match &row.source {
+                    RowSource::Entry(entry) => match entry.kind {
+                        crate::model::EntryKind::Note => Category::Notes,
+                        crate::model::EntryKind::Wifi => Category::Wifi,
+                        crate::model::EntryKind::Passkey => Category::Passkeys,
+                        _ => Category::Logins,
+                    },
+                    RowSource::Group(_) => Category::Groups,
+                    RowSource::Trash(_) => Category::Trash,
+                    RowSource::Pending(_) => Category::Pending,
+                };
+                (row, category)
+            }
         };
         {
             let mut state = self.state.borrow_mut();
@@ -3336,16 +4113,13 @@ impl Ui {
             state.category = category;
             state.query = row.title.clone();
             state.selected = 0;
-            state.detail_open = state.size.0 < 60;
+            state.detail_open = true;
+            state.detail_scroll = 0;
             state.revealed = false;
         }
         self.prompt.set_value(row.title.clone());
         self.refresh();
-        if self.state.borrow().detail_open {
-            self.focus(FocusTarget::Detail);
-        } else {
-            self.focus(FocusTarget::List);
-        }
+        self.focus(FocusTarget::Detail);
     }
 
     fn submit(&self, cx: &mut Cx<'_>) {
@@ -3354,64 +4128,119 @@ impl Ui {
             self.run_palette(cx, index);
             return;
         }
+        // A command run from the palette may have opened a dialog; the same
+        // Enter must not then also act on the screen behind it.
+        if self.state.borrow().modal_open {
+            return;
+        }
         let screen = self.state.borrow().screen;
         match screen {
             Screen::Dashboard => {
+                let (query, hits) = {
+                    let state = self.state.borrow();
+                    (state.query.trim().to_string(), state.search_hits.len())
+                };
+                if !query.is_empty() && hits > 0 {
+                    self.open_recent(0);
+                    return;
+                }
                 self.state.borrow_mut().screen = Screen::Browser;
                 self.refresh();
                 self.focus(FocusTarget::List);
             }
             Screen::Browser => {
-                self.focus(FocusTarget::List);
+                let (index, empty) = {
+                    let state = self.state.borrow();
+                    (state.selected, state.rows.is_empty())
+                };
+                if empty {
+                    self.focus(FocusTarget::List);
+                } else {
+                    // Enter in the composer opens the row it is filtering to,
+                    // exactly as Enter on the list does.
+                    self.activate_row(index);
+                    self.focus(FocusTarget::Detail);
+                    self.refresh_page();
+                }
             }
             Screen::Help => {
-                let return_to = self.state.borrow().help_return;
+                let (return_to, focus) = {
+                    let state = self.state.borrow();
+                    (state.help_return, state.help_focus)
+                };
                 self.state.borrow_mut().screen = return_to;
                 self.refresh();
-                self.focus(FocusTarget::Composer);
+                self.focus(focus);
             }
         }
     }
 
     fn open_palette(&self) {
-        self.prompt.set_value("/");
-        self.set_query("/".into());
+        let (query, focus) = {
+            let state = self.state.borrow();
+            (state.query.clone(), state.focus)
+        };
+        {
+            let mut state = self.state.borrow_mut();
+            state.palette_backup = query;
+            state.palette_focus = focus;
+            state.palette_open = true;
+            state.palette_selected = 0;
+            state.query.clear();
+        }
+        self.prompt.set_value("");
+        self.refresh_palette();
+        self.refresh_page();
+        self.apply_layout();
+        self.refresh_footer();
         self.focus(FocusTarget::Composer);
     }
 
     fn back(&self) {
-        let (screen, compact, detail_open, palette_open) = {
+        let (screen, detail_open, palette_open, focus) = {
             let state = self.state.borrow();
             (
                 state.screen,
-                state.size.0 < 60,
                 state.detail_open,
                 state.palette_open,
+                state.focus,
             )
         };
         if palette_open {
             self.close_palette();
             return;
         }
+        // Help is a layer above whatever it covered, so it unwinds first and
+        // leaves an open detail to the next press.
+        if screen == Screen::Help {
+            let (return_to, focus) = {
+                let state = self.state.borrow();
+                (state.help_return, state.help_focus)
+            };
+            self.state.borrow_mut().screen = return_to;
+            self.refresh();
+            self.focus(focus);
+            return;
+        }
         if detail_open {
-            let focus = self.state.borrow().focus;
-            if compact {
-                self.state.borrow_mut().detail_open = false;
-                self.apply_layout();
-            }
-            if focus == FocusTarget::Detail {
-                self.focus(FocusTarget::List);
-                self.refresh_page();
+            let has_query = !self.state.borrow().query.is_empty();
+            if screen == Screen::Browser && focus == FocusTarget::Composer && has_query {
+                self.prompt.set_value("");
+                self.set_query(String::new());
                 return;
             }
+            {
+                let mut state = self.state.borrow_mut();
+                state.detail_open = false;
+                state.detail_scroll = 0;
+            }
+            self.apply_layout();
+            self.focus(FocusTarget::List);
+            self.refresh_page();
+            return;
         }
         match screen {
-            Screen::Help => {
-                let return_to = self.state.borrow().help_return;
-                self.state.borrow_mut().screen = return_to;
-                self.refresh();
-                self.focus(FocusTarget::Composer);
-            }
+            Screen::Help => {}
             Screen::Browser => {
                 if !self.state.borrow().query.is_empty() {
                     self.prompt.set_value("");
@@ -3442,6 +4271,11 @@ impl Ui {
             return;
         }
         if key.matches("ctrl+c") {
+            if self.state.borrow().screen == Screen::Help {
+                self.back();
+                cx.stop_propagation();
+                return;
+            }
             cx.quit();
             return;
         }
@@ -3517,11 +4351,13 @@ impl Ui {
             return;
         }
         if key.matches("tab") {
+            let detail_open = self.state.borrow().detail_open;
             let next = match (screen, focus) {
                 (Screen::Dashboard, FocusTarget::Composer) => FocusTarget::List,
                 (Screen::Dashboard, _) => FocusTarget::Composer,
                 (Screen::Browser, FocusTarget::Composer) => FocusTarget::List,
-                (Screen::Browser, FocusTarget::List) => FocusTarget::Detail,
+                (Screen::Browser, FocusTarget::List) if detail_open => FocusTarget::Detail,
+                (Screen::Browser, FocusTarget::List) => FocusTarget::Composer,
                 (Screen::Browser, _) => FocusTarget::Composer,
                 (Screen::Help, _) => FocusTarget::Composer,
             };
@@ -3572,18 +4408,39 @@ impl Ui {
             }
             return;
         }
-        if focus == FocusTarget::List {
-            if let KeyCode::Char(character) = key.code {
-                if !key.modifiers.contains(Modifiers::CTRL)
-                    && !key.modifiers.contains(Modifiers::ALT)
-                    && character != '/'
-                    && character != 'q'
-                {
-                    self.focus(FocusTarget::Composer);
-                    self.prompt.insert(character.to_string());
-                    cx.stop_propagation();
-                    return;
-                }
+        if screen == Screen::Browser
+            && focus == FocusTarget::Detail
+            && (key.matches("pagedown") || key.matches("pageup"))
+        {
+            let step = 5;
+            let mut state = self.state.borrow_mut();
+            let limit = state.rows.len().saturating_mul(2);
+            if key.matches("pagedown") {
+                state.detail_scroll = (state.detail_scroll + step).min(limit);
+            } else {
+                state.detail_scroll = state.detail_scroll.saturating_sub(step);
+            }
+            drop(state);
+            self.refresh_page();
+            cx.stop_propagation();
+            return;
+        }
+        if screen == Screen::Browser || screen == Screen::Dashboard {
+            let has_rows = if screen == Screen::Dashboard {
+                !self.state.borrow().search_hits.is_empty()
+            } else {
+                !self.state.borrow().rows.is_empty()
+            };
+            if focus == FocusTarget::Composer
+                && has_rows
+                && (key.matches("down")
+                    || key.matches("up")
+                    || key.matches("pagedown")
+                    || key.matches("pageup")
+                    || key.matches("home")
+                    || key.matches("end"))
+            {
+                self.focus(FocusTarget::List);
             }
         }
         let mut moved = false;
@@ -3621,7 +4478,16 @@ impl Ui {
             cx.stop_propagation();
             return;
         }
-        if screen == Screen::Browser && focus == FocusTarget::Detail {
+        if screen == Screen::Browser && matches!(focus, FocusTarget::List | FocusTarget::Detail) {
+            if let KeyCode::Char(number @ '1'..='9') = key.code {
+                if !key.modifiers.contains(Modifiers::CTRL)
+                    && !key.modifiers.contains(Modifiers::ALT)
+                {
+                    self.copy_number(number as u8 - b'0');
+                    cx.stop_propagation();
+                    return;
+                }
+            }
             let action = if key.matches("y") {
                 Some("copy")
             } else if key.matches("o") {
@@ -3682,13 +4548,280 @@ impl Ui {
             }
         }
         if key.matches("/") && focus != FocusTarget::Composer {
-            self.open_palette();
+            self.focus(FocusTarget::Composer);
+            self.refresh_page();
             cx.stop_propagation();
+        }
+    }
+
+    fn mouse(&self, cx: &mut Cx<'_>, event: &MouseEvent) {
+        let (width, height) = {
+            let state = self.state.borrow();
+            (u32::from(state.size.0), u32::from(state.size.1))
+        };
+        match event.kind {
+            MouseEventKind::ScrollUp => self.mouse_wheel(true, event, width, height),
+            MouseEventKind::ScrollDown => self.mouse_wheel(false, event, width, height),
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.mouse_click(cx, event, width, height);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn mouse_wheel(&self, up: bool, event: &MouseEvent, width: u32, height: u32) {
+        let (screen, focus, modal, palette) = {
+            let state = self.state.borrow();
+            (
+                state.screen,
+                state.focus,
+                state.modal_open,
+                state.palette_open,
+            )
+        };
+        if modal {
             return;
         }
-        if key.matches("q") && focus != FocusTarget::Composer {
-            cx.quit();
+        if palette {
+            let page = self.state.borrow().palette_commands.len();
+            if page > 0 {
+                let mut state = self.state.borrow_mut();
+                state.palette_selected = (state.palette_selected as isize + if up { -1 } else { 1 })
+                    .rem_euclid(page as isize) as usize;
+            }
+            self.refresh_page();
+            return;
         }
+        if screen == Screen::Help {
+            let limit = help_scroll_limit(self.state.borrow().size);
+            let mut state = self.state.borrow_mut();
+            state.help_scroll = if up {
+                state.help_scroll.saturating_sub(3)
+            } else {
+                (state.help_scroll + 3).min(limit)
+            };
+            drop(state);
+            self.refresh_page();
+            return;
+        }
+        if screen == Screen::Browser {
+            let (x, y) = (u32::from(event.x), u32::from(event.y));
+            let browser = self.browser_model();
+            let layout = browser_layout(width, height, &browser);
+            let over_detail = layout.detail.width > 0 && page_rect_contains(layout.detail, x, y);
+            let over_list = layout.list.width > 0 && page_rect_contains(layout.list, x, y);
+            if over_detail || (!over_list && focus == FocusTarget::Detail) {
+                let mut state = self.state.borrow_mut();
+                let limit = state.rows.len().saturating_mul(2);
+                state.detail_scroll = if up {
+                    state.detail_scroll.saturating_sub(3)
+                } else {
+                    (state.detail_scroll + 3).min(limit)
+                };
+                drop(state);
+                self.refresh_page();
+                return;
+            }
+            if over_list {
+                if focus != FocusTarget::List {
+                    self.focus(FocusTarget::List);
+                }
+                self.move_selection(if up { -1 } else { 1 });
+                return;
+            }
+        }
+        if screen == Screen::Dashboard
+            && focus == FocusTarget::Composer
+            && active_recent_len(&self.state.borrow()) > 0
+        {
+            self.focus(FocusTarget::List);
+        }
+        self.move_selection(if up { -1 } else { 1 });
+    }
+
+    fn mouse_click(&self, cx: &mut Cx<'_>, event: &MouseEvent, width: u32, height: u32) {
+        let (x, y) = (u32::from(event.x), u32::from(event.y));
+        let (screen, modal, palette, toast_shown, toast_rect) = {
+            let state = self.state.borrow();
+            (
+                state.screen,
+                state.modal_open,
+                state.palette_open,
+                state.toast_visible,
+                self.toast.rect(),
+            )
+        };
+        let (tx, ty) = (toast_rect.screen_x, toast_rect.screen_y);
+        let (tw, th) = (f64::from(toast_rect.width), f64::from(toast_rect.height));
+        if toast_shown
+            && tw > 0.0
+            && f64::from(x) >= tx
+            && f64::from(y) >= ty
+            && f64::from(x) < tx + tw
+            && f64::from(y) < ty + th
+        {
+            self.dismiss_toast();
+            return;
+        }
+        if modal {
+            return;
+        }
+        if palette {
+            let palette = self.palette_model();
+            for (row, rect) in palette_row_rects(width, height, &palette) {
+                if x >= rect.x && x < rect.x + rect.width && y == rect.y {
+                    if let Some(index) = self.command_at_palette_row(row) {
+                        let mut state = self.state.borrow_mut();
+                        state.palette_selected = index;
+                        drop(state);
+                        self.refresh_page();
+                        self.run_palette(cx, index);
+                    }
+                    return;
+                }
+            }
+            // The scrim is the only other thing on screen: a click on it
+            // dismisses the palette instead of doing nothing.
+            if !page_rect_contains(palette_rect(width, height), x, y) {
+                self.close_palette();
+            }
+            return;
+        }
+        match screen {
+            Screen::Dashboard => {
+                let home = self.home_model();
+                let prompt = home_layout(width, height.saturating_sub(1), &home);
+                if page_rect_contains(prompt.prompt, x, y) {
+                    self.focus(FocusTarget::Composer);
+                    return;
+                }
+                for (index, rect) in home_row_rects(width, height, &home) {
+                    if page_rect_contains(rect, x, y) {
+                        self.open_or_select(index, true);
+                        return;
+                    }
+                }
+            }
+            Screen::Browser => {
+                // The composer box is not painted by the page, so its cloned
+                // layout lives here; the border counts as part of the box.
+                let pad = if width < 44 { 1 } else { 2 };
+                let column = width.saturating_sub(pad * 2).min(75);
+                let composer = Rect {
+                    x: width.saturating_sub(column) / 2,
+                    y: height.saturating_sub(4),
+                    width: column,
+                    height: 3,
+                };
+                if page_rect_contains(composer, x, y) {
+                    self.focus(FocusTarget::Composer);
+                    return;
+                }
+                let browser = self.browser_model();
+                let layout = browser_layout(width, height, &browser);
+                if let Some(index) = layout
+                    .tabs
+                    .iter()
+                    .position(|rect| page_rect_contains(*rect, x, y))
+                {
+                    self.set_category(index);
+                    self.focus(FocusTarget::List);
+                    cx.prevent_default();
+                    return;
+                }
+                if let Some(marker) = layout.marker {
+                    if page_rect_contains(marker, x, y) {
+                        self.cycle_category(1);
+                        self.focus(FocusTarget::List);
+                        cx.prevent_default();
+                        return;
+                    }
+                }
+                if layout.list.width > 0 && page_rect_contains(layout.list, x, y) {
+                    for (index, rect) in list_row_rects(width, height, &browser) {
+                        if page_rect_contains(rect, x, y) {
+                            self.open_or_select(index, false);
+                            return;
+                        }
+                    }
+                    return;
+                }
+                if layout.detail.width > 0 && page_rect_contains(layout.detail, x, y) {
+                    let rects = detail_field_rects(width, height, &browser);
+                    for (index, rect) in rects.iter() {
+                        if page_rect_contains(*rect, x, y) {
+                            if let Some(Some(number)) = browser.detail_numbers.get(*index) {
+                                self.copy_number(*number);
+                            } else {
+                                self.focus(FocusTarget::Detail);
+                            }
+                            return;
+                        }
+                    }
+                    self.focus(FocusTarget::Detail);
+                }
+            }
+            Screen::Help => {
+                if !page_rect_contains(help_rect(width, height), x, y) {
+                    self.back();
+                    return;
+                }
+            }
+        }
+        // A click that hit nothing may still have moved the terminal focus to
+        // the page, which would swallow the keys meant for the composer. The
+        // default is prevented because opentui focuses on click after the
+        // handlers run.
+        let focus = self.state.borrow().focus;
+        self.focus(focus);
+        cx.prevent_default();
+    }
+
+    fn open_or_select(&self, index: usize, recent: bool) {
+        {
+            let mut state = self.state.borrow_mut();
+            if recent {
+                state.recent_selected = index;
+            } else {
+                state.selected = index;
+                state.revealed = false;
+            }
+        }
+        if recent {
+            self.open_recent(index);
+        } else {
+            self.activate_row(index);
+            self.focus(FocusTarget::Detail);
+            self.refresh_page();
+        }
+    }
+
+    fn command_at_palette_row(&self, row: usize) -> Option<usize> {
+        let commands = self.state.borrow().palette_commands.clone();
+        let mut visual = 0;
+        let mut group: Option<String> = None;
+        for (index, command) in commands.iter().enumerate() {
+            let category = command
+                .category()
+                .map(|category| category.label().to_string())
+                .unwrap_or_else(|| "Commands".into());
+            if group.as_deref() != Some(category.as_str()) {
+                if visual > 0 {
+                    visual += 1;
+                }
+                if visual == row {
+                    return None;
+                }
+                visual += 1;
+                group = Some(category);
+            }
+            if visual == row {
+                return Some(index);
+            }
+            visual += 1;
+        }
+        None
     }
 
     fn move_selection(&self, step: isize) -> bool {
@@ -3701,7 +4834,7 @@ impl Ui {
         }
         match screen {
             Screen::Dashboard => {
-                let count = self.state.borrow().recents.len();
+                let count = active_recent_len(&self.state.borrow());
                 if count == 0 {
                     return false;
                 }
@@ -3746,6 +4879,131 @@ impl Ui {
         let index = self.state.borrow().category.index() as isize;
         let next = (index + step).rem_euclid(CATEGORIES.len() as isize) as usize;
         self.set_category(next);
+        if self.state.borrow().focus == FocusTarget::Detail {
+            self.focus(FocusTarget::List);
+            self.apply_layout();
+        }
+    }
+}
+
+/// The dashboard list the cursor can move through: the search results while a
+/// query is showing, the recents otherwise.
+fn active_recent_len(state: &UiState) -> usize {
+    if state.palette_open || state.query.trim().is_empty() {
+        state.recents.len()
+    } else {
+        state.search_hits.len()
+    }
+}
+
+/// The form scroller's computed window.
+struct FormWindow {
+    margin: u32,
+    top: u32,
+    viewport: u32,
+    chrome: u32,
+}
+
+fn notes_rows(height: u16) -> u32 {
+    if height < 20 {
+        2
+    } else {
+        4
+    }
+}
+
+/// How many wrapped rows a word-wrapped text needs, never less than one.
+fn wrapped_rows(text: &str, width: usize) -> u32 {
+    let width = width.max(1);
+    text.split('\n')
+        .map(|line| {
+            let count = line.chars().count();
+            (count.max(1).div_ceil(width)).max(1) as u32
+        })
+        .sum()
+}
+
+/// The rows a validation error reserves: its pad row plus the message, capped
+/// so the form keeps a field and the action band on the shortest screen.
+fn error_rows(error: Option<&str>, width: usize) -> u32 {
+    error.map_or(0, |error| (1 + wrapped_rows(error, width)).min(3))
+}
+
+/// Each field's top and height in the scroller's content, with a blank row
+/// between fields.
+fn field_spans(heights: &[u32]) -> Vec<(u32, u32)> {
+    let mut spans = Vec::with_capacity(heights.len());
+    let mut top = 0;
+    for (index, height) in heights.iter().enumerate() {
+        if index > 0 {
+            top += 1;
+        }
+        spans.push((top, *height));
+        top += *height;
+    }
+    spans
+}
+
+fn content_rows(spans: &[(u32, u32)]) -> u32 {
+    spans.last().map_or(0, |(top, height)| top + height)
+}
+
+/// The least-scrolled run of whole fields that contains `focus` and fits
+/// `max`. A field taller than the window shows from its top, never its input
+/// without its label.
+fn field_window(spans: &[(u32, u32)], focus: usize, max: u32) -> (u32, u32) {
+    let Some(&(focus_top, focus_height)) = spans.get(focus) else {
+        return (0, max.max(1));
+    };
+    for start in 0..=focus {
+        let top = spans[start].0;
+        if focus_top + focus_height - top > max {
+            continue;
+        }
+        let mut end = focus;
+        while end + 1 < spans.len() {
+            let next = spans[end + 1];
+            if next.0 + next.1 - top > max {
+                break;
+            }
+            end += 1;
+        }
+        let bottom = spans[end].0 + spans[end].1;
+        return (top, bottom - top);
+    }
+    (focus_top, focus_height.min(max).max(1))
+}
+
+/// `EDIT LOGIN` reads as `Edit login` in a sentence.
+fn sentence_case(text: &str) -> String {
+    let mut characters = text.chars();
+    let Some(first) = characters.next() else {
+        return String::new();
+    };
+    format!(
+        "{}{}",
+        first.to_uppercase(),
+        characters.as_str().to_lowercase()
+    )
+}
+
+fn line_count(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.lines().count()
+    }
+}
+
+/// Whether a key changes the text of the focused field, which is enough to
+/// make the last validation message stale.
+fn edits_text(key: &KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char(_) => {
+            !key.modifiers.contains(Modifiers::CTRL) && !key.modifiers.contains(Modifiers::ALT)
+        }
+        KeyCode::Backspace | KeyCode::Delete => true,
+        _ => false,
     }
 }
 
@@ -3786,6 +5044,15 @@ fn wordmark_lines(size: (u16, u16)) -> Vec<String> {
     WORDMARK.lines().map(str::to_string).collect()
 }
 
+fn page_rect_contains(rect: Rect, x: u32, y: u32) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && x >= rect.x
+        && y >= rect.y
+        && x < rect.x + rect.width
+        && y < rect.y + rect.height
+}
+
 fn help_scroll_limit(size: (u16, u16)) -> usize {
     let (_, height) = size;
     let dialog_height = u32::from(height)
@@ -3802,44 +5069,7 @@ fn help_scroll_limit(size: (u16, u16)) -> usize {
 }
 
 fn help_groups() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
-    vec![
-        (
-            "Vault",
-            vec![
-                ("y", "copy the password"),
-                ("o", "copy the one-time code"),
-                ("r", "reveal for 20 seconds"),
-                ("e", "edit the item"),
-                ("t", "move to Recently Deleted"),
-                ("s", "restore an item"),
-                ("g", "change the group"),
-                ("a", "add a login"),
-                ("u", "undo the last delete"),
-                ("l / v", "keep local or remote"),
-            ],
-        ),
-        (
-            "Navigation",
-            vec![
-                ("↑ ↓", "move"),
-                ("enter", "open"),
-                ("tab", "switch focus"),
-                ("ctrl+tab", "next category"),
-                ("esc", "back"),
-                ("ctrl+p", "commands"),
-                ("/", "commands"),
-                ("ctrl+c", "quit"),
-            ],
-        ),
-        (
-            "Sync",
-            vec![
-                ("/sync", "sync now"),
-                ("/login", "sign in again"),
-                ("/join", "join the trust circle"),
-            ],
-        ),
-    ]
+    keys::help_groups()
 }
 
 fn count_lines(counts: &[(&str, usize)], width: u16) -> String {
@@ -3973,6 +5203,18 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_search_lists_vault_matches() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.set_query("exam".into());
+        assert_eq!(ui.state.borrow().search_hits.len(), 1);
+        assert_eq!(ui.state.borrow().search_hits[0].row.title, "Example");
+        let text = app.render().text();
+        assert!(text.contains("Results"), "{text}");
+        assert!(text.contains("Example"), "{text}");
+    }
+
+    #[test]
     fn typing_filters_the_list() {
         let app = TestApp::new(100, 30);
         let ui = ui(&app);
@@ -3984,15 +5226,15 @@ mod tests {
     }
 
     #[test]
-    fn slash_opens_and_filters_the_command_palette() {
+    fn ctrl_p_opens_and_filters_the_command_palette() {
         let app = TestApp::new(100, 30);
         let ui = ui(&app);
-        ui.set_query("/".into());
+        ui.open_palette();
         assert!(ui.state.borrow().palette_open);
         assert_eq!(ui.state.borrow().palette_commands.len(), COMMANDS.len());
-        ui.set_query("/qui".into());
+        ui.set_query("qui".into());
         assert_eq!(ui.state.borrow().palette_commands.len(), 1);
-        ui.set_query("/not".into());
+        ui.set_query("not".into());
         assert_eq!(ui.state.borrow().palette_commands.len(), 2);
         ui.back();
         assert!(!ui.state.borrow().palette_open);
@@ -4003,7 +5245,7 @@ mod tests {
     fn palette_arrows_move_the_selection() {
         let app = TestApp::new(100, 30);
         let ui = ui(&app);
-        ui.set_query("/".into());
+        ui.open_palette();
         app.press("down");
         assert_eq!(ui.state.borrow().palette_selected, 1);
         app.press("end");
@@ -4017,16 +5259,340 @@ mod tests {
     fn palette_enter_runs_the_selected_command() {
         let app = TestApp::new(100, 30);
         let ui = ui(&app);
-        ui.set_query("/notes".into());
+        ui.open_palette();
+        ui.set_query("notes".into());
         app.press("enter");
         assert_eq!(ui.state.borrow().screen, Screen::Browser);
         assert_eq!(ui.state.borrow().category, Category::Notes);
 
-        ui.set_query("/help".into());
+        ui.open_palette();
+        ui.set_query("help".into());
         app.press("enter");
         assert_eq!(ui.state.borrow().screen, Screen::Help);
         app.press("escape");
         assert_eq!(ui.state.borrow().screen, Screen::Browser);
+    }
+
+    #[test]
+    fn palette_keeps_the_vault_query_and_selection() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.set_query("exam".into());
+        let selected = ui.state.borrow().selected;
+        ui.open_palette();
+        assert!(ui.state.borrow().palette_open);
+        assert!(ui.state.borrow().query.is_empty());
+        ui.set_query("notes".into());
+        assert_eq!(ui.state.borrow().selected, selected);
+        ui.back();
+        assert!(!ui.state.borrow().palette_open);
+        assert_eq!(ui.state.borrow().query, "exam");
+    }
+
+    #[test]
+    fn the_dashboard_cursor_follows_the_search_results() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        assert_eq!(ui.state.borrow().recents.len(), 2);
+        ui.set_query("exam".into());
+        assert_eq!(ui.state.borrow().search_hits.len(), 1);
+        ui.focus(FocusTarget::List);
+        assert!(ui.move_selection(1));
+        assert_eq!(ui.state.borrow().recent_selected, 0);
+        assert!(ui.move_selection(isize::MAX / 2));
+        assert_eq!(ui.state.borrow().recent_selected, 0);
+
+        ui.set_query("e".into());
+        assert_eq!(ui.state.borrow().search_hits.len(), 2);
+        ui.focus(FocusTarget::List);
+        assert!(ui.move_selection(1));
+        assert_eq!(ui.state.borrow().recent_selected, 1);
+    }
+
+    #[test]
+    fn help_over_an_open_detail_needs_one_escape() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.query.clear();
+            state.detail_open = true;
+        }
+        ui.refresh();
+        ui.focus(FocusTarget::Detail);
+        ui.open_palette();
+        ui.set_query("help".into());
+        app.press("enter");
+        assert_eq!(ui.state.borrow().screen, Screen::Help);
+
+        app.press("escape");
+        assert_eq!(ui.state.borrow().screen, Screen::Browser);
+        assert!(
+            ui.state.borrow().detail_open,
+            "one press returns to the detail, not through it"
+        );
+
+        app.press("escape");
+        assert!(!ui.state.borrow().detail_open);
+        assert_eq!(ui.state.borrow().screen, Screen::Browser);
+    }
+
+    #[test]
+    fn escape_in_the_browser_composer_clears_the_query_first() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.query = "exam".into();
+            state.detail_open = true;
+        }
+        ui.prompt.set_value("exam");
+        ui.refresh();
+        ui.focus(FocusTarget::Composer);
+        app.press("escape");
+        assert!(ui.state.borrow().query.is_empty(), "the query clears first");
+        assert!(ui.state.borrow().detail_open, "the detail stays open");
+        app.press("escape");
+        assert!(!ui.state.borrow().detail_open);
+    }
+
+    #[test]
+    fn a_category_command_clears_the_vault_query() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.set_query("exam".into());
+        ui.open_palette();
+        ui.set_query("list".into());
+        app.press("enter");
+        assert_eq!(ui.state.borrow().screen, Screen::Browser);
+        assert_eq!(ui.state.borrow().category, Category::Logins);
+        assert!(ui.state.borrow().query.is_empty());
+        assert!(ui.prompt.value().is_empty());
+        assert_eq!(ui.state.borrow().rows.len(), 2, "the old filter is gone");
+        assert!(!ui.state.borrow().detail_open, "the category opens closed");
+    }
+
+    #[test]
+    fn the_palette_matches_every_word_of_a_query() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.open_palette();
+        ui.set_query("sync force".into());
+        let names: Vec<&str> = ui
+            .state
+            .borrow()
+            .palette_commands
+            .iter()
+            .map(|command| command.name())
+            .collect();
+        assert_eq!(names, vec!["sync --force"]);
+
+        ui.set_query("notes secure".into());
+        assert_eq!(
+            ui.state.borrow().palette_commands.first().map(|c| c.name()),
+            Some("notes")
+        );
+
+        // A single word keeps the old count.
+        ui.set_query("not".into());
+        assert_eq!(ui.state.borrow().palette_commands.len(), 2);
+        ui.set_query("list".into());
+        assert_eq!(ui.state.borrow().palette_commands.len(), 1);
+    }
+
+    #[test]
+    fn palette_enter_does_not_open_a_row_behind_it() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        app.render();
+        app.press("ctrl+p");
+        assert!(ui.state.borrow().palette_open, "ctrl+p opened the palette");
+        app.type_text("list");
+        assert_eq!(ui.state.borrow().query, "list");
+        app.press("enter");
+        assert!(!ui.state.borrow().palette_open);
+        assert_eq!(ui.state.borrow().category, Category::Logins);
+        assert!(
+            !ui.state.borrow().detail_open,
+            "detail opened by the same enter"
+        );
+        assert_eq!(ui.state.borrow().focus, FocusTarget::List);
+    }
+
+    #[test]
+    fn a_click_on_the_palette_scrim_closes_it() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.open_palette();
+        app.render();
+        // Below the dialog, above the footer.
+        app.click(50, 26);
+        assert!(!ui.state.borrow().palette_open);
+    }
+
+    #[test]
+    fn a_click_on_blank_page_space_keeps_the_composer() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.focus(FocusTarget::Composer);
+        app.render();
+        app.click(2, 2);
+        assert_eq!(ui.state.borrow().focus, FocusTarget::Composer);
+        app.type_text("exam");
+        assert_eq!(ui.state.borrow().query, "exam");
+    }
+
+    #[test]
+    fn a_click_on_the_browser_composer_border_focuses_it() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.query.clear();
+        }
+        ui.refresh();
+        ui.focus(FocusTarget::List);
+        app.render();
+        // The top border of the composer box, above the input row.
+        app.click(13, 26);
+        assert_eq!(ui.state.borrow().focus, FocusTarget::Composer);
+        app.type_text("exam");
+        assert_eq!(ui.state.borrow().query, "exam");
+    }
+
+    #[test]
+    fn enter_in_the_browser_composer_opens_the_row() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.query.clear();
+            state.selected = 1;
+        }
+        ui.refresh();
+        ui.focus(FocusTarget::Composer);
+        app.press("enter");
+        assert!(ui.state.borrow().detail_open);
+        assert_eq!(ui.state.borrow().selected, 1);
+        assert_eq!(ui.state.borrow().focus, FocusTarget::Detail);
+    }
+
+    #[test]
+    fn reveal_opens_the_detail_pane() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.query.clear();
+            state.selected = 0;
+        }
+        ui.refresh();
+        ui.focus(FocusTarget::List);
+        ui.reveal_password();
+        assert!(ui.state.borrow().detail_open);
+        assert_eq!(ui.state.borrow().focus, FocusTarget::Detail);
+        assert!(ui.state.borrow().revealed);
+        let text = app.render().text();
+        assert!(text.contains("hunter2"), "{text}");
+        assert!(text.contains("password shown for 20 seconds"), "{text}");
+    }
+
+    #[test]
+    fn the_palette_shows_each_group_heading_once() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.open_palette();
+        let palette = ui.palette_model();
+        let headings: Vec<&str> = palette
+            .rows
+            .iter()
+            .filter_map(|line| match line {
+                Line::Heading(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(headings.contains(&"Commands"), "{headings:?}");
+        let unique: std::collections::HashSet<&&str> = headings.iter().collect();
+        assert_eq!(headings.len(), unique.len(), "{headings:?}");
+    }
+
+    #[test]
+    fn returning_from_a_confirm_shows_the_form_fields() {
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        ui.open_form(FormKind::AddLogin);
+        ui.show_confirm(
+            "DISCARD CHANGES?",
+            "The values you entered will be lost.",
+            PendingAction::DiscardForm,
+        );
+        ui.back_to_form();
+        let text = app.render().text();
+        assert!(text.contains("Site"), "{text}");
+        assert!(text.contains("Username"), "{text}");
+    }
+
+    #[test]
+    fn clicking_a_list_row_opens_it() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.category = Category::Logins;
+            state.query.clear();
+        }
+        ui.refresh();
+        ui.focus(FocusTarget::List);
+        app.render();
+        app.click(5, 3);
+        assert_eq!(ui.state.borrow().selected, 1);
+        assert!(ui.state.borrow().detail_open);
+        assert_eq!(ui.state.borrow().focus, FocusTarget::Detail);
+    }
+
+    #[test]
+    fn the_wheel_moves_the_list_selection() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.category = Category::Logins;
+            state.query.clear();
+        }
+        ui.refresh();
+        ui.focus(FocusTarget::List);
+        app.render();
+        app.scroll(5, 3, true);
+        assert_eq!(ui.state.borrow().selected, 1);
+        app.scroll(5, 3, false);
+        assert_eq!(ui.state.borrow().selected, 0);
+    }
+
+    #[test]
+    fn a_numbered_field_copies_its_value() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.category = Category::Logins;
+            state.query.clear();
+            state.detail_open = true;
+        }
+        ui.refresh();
+        assert!(ui.state.borrow().rows[0]
+            .detail_rows(chrono::Utc::now(), false)
+            .iter()
+            .any(|(label, _)| label == "Username"));
+        assert!(ui.copy_number(2));
+        assert!(ui.state.borrow().toast_visible);
     }
 
     #[test]
@@ -4112,9 +5678,16 @@ mod tests {
         let app = TestApp::new(40, 16);
         let _ui = ui_sized(&app, 40, 16);
         let text = app.render().text();
-        for needle in ["apw", "0 pending", "0 passkeys", "ctrl+p"] {
+        // The footer drops whole pairs; commands is the pair that fits, so the
+        // palette stays reachable on screen.
+        for needle in ["apw", "2 logins", "0 passkeys", "ctrl+p commands"] {
             assert!(text.contains(needle), "40x16 lost {needle:?}\n{text}");
         }
+        let footer = text.lines().last().unwrap_or_default().trim_end();
+        assert!(
+            !footer.ends_with('·'),
+            "40x16 footer ends with a separator: {footer:?}"
+        );
     }
 
     #[test]
@@ -4126,14 +5699,18 @@ mod tests {
         ui.focus(FocusTarget::Composer);
         app.press("enter");
         assert_eq!(ui.state.borrow().screen, Screen::Browser);
-        assert_eq!(ui.state.borrow().query, "exam");
+        assert_eq!(ui.state.borrow().category, Category::Logins);
+        assert!(ui.state.borrow().detail_open);
+        assert_eq!(ui.state.borrow().query, "Example");
     }
 
     #[test]
-    fn typing_returns_focus_to_the_composer() {
+    fn slash_focuses_the_composer_and_typing_searches() {
         let app = TestApp::new(53, 34);
         let ui = ui_sized(&app, 53, 34);
         ui.focus(FocusTarget::List);
+        app.press("/");
+        assert_eq!(ui.state.borrow().focus, FocusTarget::Composer);
         app.type_text("abc");
         assert_eq!(ui.state.borrow().query, "abc");
     }
@@ -4214,7 +5791,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_does_not_arm_a_destructive_confirmation() {
+    fn tab_cycles_the_confirm_actions() {
         let app = TestApp::new(100, 30);
         let ui = ui(&app);
         ui.show_confirm(
@@ -4225,10 +5802,275 @@ mod tests {
                 name: "Example".into(),
             },
         );
+        // The safe action starts focused, so a bare enter cancels.
+        assert!(!ui.state.borrow().confirm.as_ref().unwrap().armed);
         app.press("tab");
+        assert!(ui.state.borrow().confirm.as_ref().unwrap().armed);
+        app.press("backtab");
         assert!(!ui.state.borrow().confirm.as_ref().unwrap().armed);
         app.press("enter");
         assert!(!ui.state.borrow().modal_open);
+    }
+
+    #[test]
+    fn the_confirm_band_names_both_actions() {
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        ui.show_confirm(
+            "DISCARD CHANGES?",
+            "The values you entered will be lost.",
+            PendingAction::DiscardForm,
+        );
+        let text = app.render().text();
+        assert!(text.contains("[keep]"), "{text}");
+        assert!(text.contains("discard"), "{text}");
+        app.press("tab");
+        let text = app.render().text();
+        assert!(text.contains("[discard]"), "{text}");
+        assert!(text.contains("keep"), "{text}");
+    }
+
+    #[test]
+    fn a_click_on_each_confirm_action_acts_on_it() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        // The right half runs the primary action.
+        ui.show_confirm(
+            "MOVE TO RECENTLY DELETED?",
+            "Example",
+            PendingAction::Trash {
+                id: "one".into(),
+                name: "Example".into(),
+            },
+        );
+        app.render();
+        let rect = ui.modal_band.rect();
+        let right = (rect.screen_x + f64::from(rect.width) * 0.75) as u16;
+        app.click(right, rect.screen_y as u16);
+        assert!(!ui.state.borrow().modal_open);
+
+        // The left half keeps a dirty form.
+        ui.open_form(FormKind::AddLogin);
+        ui.set_field(RowKey::Site, "example.com");
+        ui.show_confirm(
+            "DISCARD CHANGES?",
+            "The values you entered will be lost.",
+            PendingAction::DiscardForm,
+        );
+        app.render();
+        let rect = ui.modal_band.rect();
+        app.click(rect.screen_x as u16 + 2, rect.screen_y as u16);
+        assert!(ui.state.borrow().form.is_some());
+        assert!(ui.state.borrow().confirm.is_none());
+    }
+
+    #[test]
+    fn ctrl_c_closes_the_dialog_without_the_discard_prompt() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.open_form(FormKind::AddLogin);
+        ui.set_field(RowKey::Site, "example.com");
+        app.press("ctrl+c");
+        assert!(!ui.state.borrow().modal_open);
+        assert!(ui.state.borrow().confirm.is_none());
+    }
+
+    #[test]
+    fn the_review_shows_its_last_line_at_the_hard_minimum() {
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        ui.open_form(FormKind::AddLogin);
+        ui.set_field(RowKey::Site, "example.com");
+        ui.set_field(RowKey::Username, "alice");
+        ui.set_field(RowKey::Password, "hunter2");
+        ui.review_form();
+        let text = app.render().text();
+        assert!(text.contains("One-time code"), "{text}");
+        assert!(text.contains("none"), "{text}");
+    }
+
+    #[test]
+    fn a_short_error_view_keeps_the_focused_field_visible() {
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        ui.open_form(FormKind::AddLogin);
+        for _ in 0..5 {
+            app.press("tab");
+        }
+        app.press("ctrl+s");
+        let text = app.render().text();
+        assert!(text.contains("A password is required."), "{text}");
+        assert!(text.contains("▸ Notes"), "{text}");
+    }
+
+    #[test]
+    fn a_long_value_keeps_every_review_line_on_the_hard_minimum() {
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        ui.open_form(FormKind::AddLogin);
+        ui.set_field(
+            RowKey::Site,
+            "https://accounts.example.com/a/very/long/login/path",
+        );
+        ui.set_field(RowKey::Password, "hunter2");
+        ui.review_form();
+        let text = app.render().text();
+        assert!(text.contains("One-time code"), "{text}");
+        assert!(
+            text.contains('\u{2026}'),
+            "the long value is not marked: {text}"
+        );
+    }
+
+    #[test]
+    fn a_rejected_review_keeps_the_band_and_names_the_error() {
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        ui.open_form(FormKind::AddLogin);
+        ui.review_form();
+        let text = app.render().text();
+        assert!(text.contains("A password is required."), "{text}");
+        assert!(text.contains("review"), "{text}");
+        assert!(text.contains("Site"), "{text}");
+    }
+
+    #[test]
+    fn a_validation_message_clears_on_the_first_edit() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.open_form(FormKind::AddLogin);
+        ui.review_form();
+        assert!(ui.state.borrow().form.as_ref().unwrap().error.is_some());
+        ui.focus_form(3);
+        app.type_text("hunter2");
+        assert!(ui.state.borrow().form.as_ref().unwrap().error.is_none());
+    }
+
+    #[test]
+    fn palette_list_notes_finds_notes_and_end_reaches_quit() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.open_palette();
+        ui.set_query("list notes".into());
+        assert_eq!(
+            ui.state.borrow().palette_commands.first().map(|c| c.name()),
+            Some("notes")
+        );
+        ui.set_query(String::new());
+        assert_eq!(
+            ui.state.borrow().palette_commands.last().map(|c| c.name()),
+            Some("quit")
+        );
+    }
+
+    #[test]
+    fn a_toast_replaces_the_footer_not_the_detail() {
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.category = Category::Logins;
+            state.selected = 0;
+            state.detail_open = true;
+            state.query.clear();
+        }
+        ui.refresh();
+        ui.focus(FocusTarget::Detail);
+        ui.set_notice(Some("copied the username".into()), false);
+        let text = app.render().text();
+        assert!(text.contains("Example"), "{text}");
+        assert!(text.contains("copied the username"), "{text}");
+    }
+
+    #[test]
+    fn dismissing_a_toast_restores_the_footer() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.set_notice(Some("copied the password".into()), false);
+        assert!(!app.render().text().contains("ctrl+p commands"));
+        ui.dismiss_toast();
+        let text = app.render().text();
+        assert!(text.contains("apw"), "{text}");
+        assert!(text.contains("ctrl+p commands"), "{text}");
+    }
+
+    #[test]
+    fn selecting_a_row_resets_the_detail_scroll() {
+        let app = TestApp::new(96, 30);
+        let ui = ui(&app);
+        {
+            let mut state = ui.state.borrow_mut();
+            state.screen = Screen::Browser;
+            state.category = Category::Logins;
+            state.detail_scroll = 5;
+        }
+        ui.select_row(1);
+        assert_eq!(ui.state.borrow().detail_scroll, 0);
+    }
+
+    #[test]
+    fn the_form_hints_keep_whole_pairs_at_forty() {
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        ui.open_form(FormKind::AddLogin);
+        app.render();
+        let hint = ui.modal_help.text();
+        assert_eq!(hint, "tab next · ctrl+s review", "{hint}");
+        assert!(!hint.contains("ctrl+g"), "{hint}");
+        // A note form has no password to generate, so its hint drops ctrl+g.
+        let app = TestApp::new(40, 16);
+        let ui = ui_sized(&app, 40, 16);
+        ui.open_form(FormKind::AddNote);
+        app.render();
+        assert_eq!(ui.modal_help.text(), "tab next · ctrl+s review");
+    }
+
+    #[test]
+    fn the_sign_in_steps_back_before_it_closes() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.open_auth(false);
+        let text = app.render().text();
+        assert!(text.contains("1 of 3"), "{text}");
+        ui.set_field(RowKey::Site, "http://127.0.0.1:6969");
+        app.press("enter");
+        let text = app.render().text();
+        assert!(text.contains("2 of 3"), "{text}");
+        ui.set_field(RowKey::Site, "me@example.com");
+        app.press("escape");
+        assert_eq!(
+            ui.state.borrow().auth.as_ref().unwrap().step,
+            AuthStep::Anisette
+        );
+        assert!(ui.state.borrow().modal_open);
+        assert_eq!(ui.field_value(RowKey::Site), "http://127.0.0.1:6969");
+        app.press("escape");
+        assert!(!ui.state.borrow().modal_open);
+    }
+
+    #[test]
+    fn the_review_counts_note_lines_instead_of_dumping_them() {
+        let app = TestApp::new(100, 30);
+        let ui = ui(&app);
+        ui.open_form(FormKind::AddNote);
+        ui.set_field(RowKey::Title, "Groceries");
+        ui.set_field(RowKey::Notes, "1\n2\n3\n4\n5\n6");
+        ui.review_form();
+        let text = app.render().text();
+        assert!(text.contains("Create a note"), "{text}");
+        assert!(text.contains("6 lines"), "{text}");
+        assert!(
+            !text.contains("2\n3"),
+            "the review dumps the body text: {text}"
+        );
+    }
+
+    #[test]
+    fn a_review_heading_reads_as_a_sentence() {
+        assert_eq!(sentence_case("EDIT LOGIN"), "Edit login");
+        assert_eq!(sentence_case("NEW NOTE"), "New note");
+        assert_eq!(sentence_case("IMPORT PASSKEYS"), "Import passkeys");
     }
 
     #[test]
@@ -4422,7 +6264,8 @@ mod tests {
     fn the_login_command_opens_the_wizard() {
         let app = TestApp::new(100, 30);
         let ui = ui(&app);
-        ui.set_query("/login".into());
+        ui.open_palette();
+        ui.set_query("login".into());
         assert!(ui.state.borrow().palette_commands.len() >= 3);
         assert_eq!(
             ui.state.borrow().palette_commands.first().map(|c| c.name()),

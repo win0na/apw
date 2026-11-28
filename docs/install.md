@@ -34,10 +34,10 @@ The AUR recipe in `packaging/aur/` is updated by hand, and the published
 
 ## Sign in
 
-Run `apw` and type `/login` in the palette. The wizard asks for the Apple ID
-password, a two-factor code when Apple asks, and your escrow passcode, then
-joins the Octagon trust circle and syncs. Later sign-ins usually ask only for
-the password.
+Run `apw` and run `login` from the command palette (`ctrl+p`). The wizard asks
+for the Apple ID password, a two-factor code when Apple asks, and your escrow
+passcode, then joins the Octagon trust circle and syncs. Later sign-ins usually
+ask only for the password.
 
 For a headless host or a script, `apw login` runs the same steps. `--refresh`
 re-reads the service URLs without signing in.

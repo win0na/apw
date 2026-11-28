@@ -21,7 +21,8 @@ Decisions this page assumes:
 
 1. A surface is a fill and a rail. Panels use `background.raised` and a 1-cell
    `┃` left border. No boxes around content, no rounded corners, no double
-   borders. opencode uses rounded corners only on its crash screen.
+   borders. The composer is the one exception: a single heavy box on all four
+   sides. opencode uses rounded corners only on its crash screen.
 2. Color comes from the terminal. The page is the terminal background and body
    text is the terminal foreground. Accents are ANSI hues; every surface step
    and muted tone is derived, never hand-picked.
@@ -35,8 +36,8 @@ Decisions this page assumes:
    cursor, is `▪`.
 6. Keyboard first. Every action in a footer or dialog is bound; hints resolve
    from the live key map, and an unbound action is not shown.
-7. Escape unwinds one layer: text selection, editor text, the top dialog, the
-   current screen. `ctrl+c` does not quit from inside a dialog.
+7. Escape unwinds one layer: the top dialog, the detail pane, the current
+   screen. `ctrl+c` closes the top dialog and quits only at the base screen.
 8. Chrome truncates with `…`; only prose wraps. Long labels lose their tail,
    paths lose their middle.
 
@@ -180,17 +181,16 @@ a different terminal produces different values from the same formulas.
 | Sibling gap | 1 cell; footer groups 2 cells |
 | Divider between blocks | one blank row |
 | Rail | 1 cell, `┃`, heavy vertical |
-| Dialog width | 60 medium, 88 large, 116 xlarge, clamped to terminal width - 2 |
+| Dialog width | `min(terminal width - 2, 60)` |
 | Dialog inset | 3 cells, list rows 4 |
 | Dialog top | terminal height / 4, or centered |
 | Dialog padding | 1 row above the header, 3 at the sides, 1 below |
 | Scrim | black at alpha 150/255 |
-| Palette list height | floor(terminal height / 2) - 6 |
+| Palette list height | `clamp(terminal height - 4, 8, 18)` rows, 3 chrome rows inside |
 | Prompt max width | 75 cells |
-| Prompt text height | 1 to max(6, floor(terminal height / 3)) |
-| Toast width | min(60, terminal width - 6) |
-| Toast position | top 1, right 2 |
-| Tab width | 22 preferred, 32 maximum, 8 minimum |
+| Prompt text height | 1 row |
+| Notice row | footer row, full width |
+| Tab width | label and count; a tab that does not fit is dropped |
 
 ## Components
 
@@ -199,9 +199,8 @@ a different terminal produces different values from the same formulas.
 A centered column, like opencode's home:
 
 1. Growing spacer, then a 3-row spacer that collapses first.
-2. The wordmark, hidden below 12 rows. Under 22 columns it is three rows of the
-   right half only; under 44 it stacks the halves; otherwise the two halves sit
-   side by side with a 1-cell gap.
+2. The wordmark, a five-row block with a shadow row; hidden below 12 rows and
+   compact `apw` below 44 columns.
 3. One blank row.
 4. A centered status line in `text.muted`: account, then ` · `, then signed in
    or out. Warnings follow on their own line in the warning color.
@@ -210,10 +209,15 @@ A centered column, like opencode's home:
 6. One blank row.
 7. The filter prompt, capped at 75 cells and centered.
 8. One blank row.
-9. `Recent` in bold `text.base`, then up to six rows. The heading stays when
-   there are no rows; the empty line is muted. A row is a title in
-   `text.base`, an inline ` · ` and muted metadata, and a right-aligned relative
-   time in `text.muted`. The selected row gets the fill and rail.
+9. `Recent` in bold `text.base`, then up to six rows. With a query the heading
+   becomes `Results` and the rows are vault-wide matches, with the category
+   before the metadata on non-login rows. The heading stays when there are no
+   rows; the empty line is muted, `No recent items · ctrl+p to add an item`,
+   `No items yet · ctrl+p to add an item` on an empty vault, or
+   `No matches for "<query>"`.
+   A row is a title in `text.base`, an inline ` · ` and muted metadata, and a
+   right-aligned date (`YYYY-MM-DD`) in `text.muted`. The selected row gets the
+   fill and rail.
 10. Growing spacer.
 11. The footer bar.
 
@@ -230,11 +234,11 @@ base. Below 44 columns the wordmark collapses to the three letters `apw`; below
 
 ### Category strip
 
-One row, height 1, above the list. Each tab is a label, truncated to 10 cells,
-with the item count as muted text after a space. The active tab is bold
-`text.base` on `background.raised.high`; inactive tabs are `text.muted` with no
-fill. Tabs do not take focus; `ctrl+tab` and the palette switch categories.
-Overflow shows `‹N` or `N›` at the ends.
+One row, height 1, above the list. Each tab is a label and its count; a tab
+that does not fit is dropped whole, and the right marker `›N` counts the hidden
+tabs. The active tab is bold `text.base` on `background.raised.high`; inactive
+tabs are `text.muted` with no fill. Tabs do not take focus; `ctrl+tab` and the
+palette switch categories.
 
 ### Item list
 
@@ -247,10 +251,10 @@ One line per item, no separator rows, no gaps:
 - Rail cell, 1 cell, on the page surface and never filled. `┃` on the selected
   row, space elsewhere.
 - One space, then the title, `text.base`, truncated with `…`.
-- Inline description after one space: username, then ` · `, then the host, in
-  `text.muted`.
-- Right-aligned metadata, `text.muted`, truncated from the left if needed:
-  relative age for logins and notes, item count for groups.
+- Inline description after one space: the username, or the domain when there is
+  no username, in `text.muted`.
+- Right-aligned metadata, `text.muted`, truncated from the left if needed: the
+  updated date for logins and notes (`YYYY-MM-DD`), item count for groups.
 - Selected row: fill from the cell after the rail to the pane edge,
   `background.action.primary.focused`, title in `text.base`, description and
   metadata in `text.action.secondary.focused`.
@@ -268,30 +272,38 @@ Password    ••••••••
 Code        123456  15s
 ```
 
-The label column is 12 cells, `text.muted`; values are `text.base`. Sections
-are separated by one blank row; section headings are bold `text.base`. A secret
-is masked to 8 to 24 bullets. Action hints belong in the footer, not the pane.
+The label column is 12 cells, `text.muted`; values are `text.base`. Fields are
+contiguous, with the item title in bold above them. A secret is masked to 8 to
+24 bullets.
+
+Copyable fields carry a number in front of the label, `1` through `9`, assigned
+in display order to fields with a value. The same number is the keyboard target
+(`1`-`9`) and the click target; a field without a number is not copyable.
+Action hints belong in the footer, not the pane.
 
 ### Palette
 
-`ctrl+p` opens a 60-cell dialog, vertically at one quarter height, over the
+`ctrl+p` opens a dialog `min(terminal width - 2, 60)` cells wide (38 at 40
+columns) and 8 to 18 rows tall, vertically at one quarter height, over the
 scrim.
 
 - Header row: the search input replaces the title. Placeholder `Search
   commands`, `text.muted`; close label `esc` on the right.
 - The list starts after a blank row. Group headings are bold `text.muted`, one
   blank row before each group except the first.
-- Row: 1-cell rail, title, inline description after a space, and a right-aligned
-  `category · key` column. Title is `text.base`; description and shortcut are
-  `text.muted`. Selected rows use the fill, the rail, and
-  `text.action.secondary.focused` for the secondary column. No bold on the
-  selected title.
-- A current value shows `▪`; a choice shows `‹ value ›`; an open picker shows
-  `value ↵`.
+- Row: 1-cell rail, title, inline description after a space. Title is
+  `text.base`; description is `text.muted`. Selected rows use the fill and the
+  rail. No bold on the selected title.
 - Empty states: `No items available`, and `No results found` when a filter has
   no match.
-- Matching is fuzzy over title, category, and description. Up and down wrap;
-  page up and down move 10; home and end jump; alt+up and alt+down jump groups.
+- Matching splits the query on whitespace and requires every token, against
+  the title, category, and description; a leading `list` is treated as a verb
+  and ignored. Prefix matches rank first, and groups stay contiguous, ordered
+  by category strip with `Commands` last. Up and down wrap; page up and down move 10; home and end jump;
+  alt+up and alt+down jump groups.
+- The palette query is separate from the vault query: opening the palette
+  clears the vault query from the field and leaves the list behind unchanged;
+  closing restores the query and the focus that opened it.
 
 ### Dialogs
 
@@ -303,52 +315,55 @@ Dialogs are flat rectangles on the scrim: no border, no title bar rule.
   `esc` at the right in `text.muted`; optional muted description line.
 - One blank row between header, body, and footer.
 - Footer: a full-width band in `background.raised.high` across the dialog,
-  padded 1 row and 2 cells, with `gap 2`. Secondary actions sit left, primary
-  actions right. Under 60 columns the groups stack.
+  padded 1 row and 2 cells, with `gap 2`. In a confirm the focused action is
+  bracketed `[label]` and the other is plain; a single form action is plain. No
+  key suffix. The key hints sit on the row above the band. Groups never stack.
 - The scrim is black at alpha 150/255. The prompt and the app footer are hidden
   while a dialog is open; the page behind stays visible but dim.
-- Action labels are `title key`, for example `Cancel esc` and `Confirm enter`.
-  Disabled actions use `text.action.primary.disabled`.
-- Mouse click on the scrim closes the dialog; text selection on release does
-  not.
+- Disabled actions use `text.action.primary.disabled`.
+- Mouse click on the scrim closes the dialog; a dirty form asks before
+  discarding.
 
 ### Forms
 
 The form is a dialog with fields, not a sequence of prompts.
 
-- Label above the control, `text.base`; the focused control shows
-  `text.formfield.focused`.
-- One blank row between fields. Multi-line notes grow to at most 6 rows.
-- When the terminal is shorter than the form, the field area scrolls with a
-  scrollbar; the header, footer band, and hints stay in place.
-- Validation error on the footer right, `text.feedback.error.base`, cleared on
-  the next edit.
-- Footer hints: `tab` next field, `↑↓` move, `enter` submit, `esc` dismiss.
-- The sign-in wizard is a form with steps. Show `Step N of M` in muted text
-  under the title, and `esc escrow` warnings in `text.feedback.warning.base`.
-  Masked fields use the same bullets as the detail pane.
-- Destructive confirmation is two-step. The confirm dialog opens with Cancel
-  focused; `←` and `→` or `tab` switch; `enter` runs the focused action:
-  `Cancel esc` and `Delete enter`.
+- Label above the control, `text.muted`; the focused label is `text.base` with
+  a `▸` marker, and an empty secret shows its placeholder.
+- One blank row between fields. Notes use four rows (two on a short terminal).
+- When the terminal is shorter than the form, the field area scrolls by whole
+  fields; the header, error, action band, and hints stay in place.
+- Validation error on its own row above the band, `text.error`, cleared on the
+  next edit.
+- Footer hints come from the key table: `tab next`, `ctrl+g` when the form can
+  generate a password, `ctrl+s review`, and `esc cancel`.
+- The sign-in wizard is a form with steps. Show `N of 3` in muted text under
+  the title, and `esc escrow` warnings in `text.warning`. Masked fields use the
+  same bullets as the detail pane. `esc` steps back while the step has input.
+- Destructive confirmation is two-step. The band shows `[cancel]` when cancel
+  is not focused and fills the focused action; `←` and `→` or `tab` switch;
+  `enter` runs the focused action; `y` and `n` answer directly.
 
 ### Toasts
 
-- Top right, 1 row from the top and 2 cells from the right.
-- Width `min(60, terminal width - 6)`, surface `background.raised.high`.
-- Left and right borders `┃` in the severity color; padding 1 row and 2 cells.
-- Title bold, optional action `› label` at the right, message word-wrapped.
-- One toast at a time, 5 seconds. Later toasts queue and show `+N more`.
-  Hover pauses the timer.
+A toast is a footer notice, not a floating card, so it never covers the page or
+the detail pane.
+
+- It replaces the footer's location and hints for 5 seconds, full width, one
+  row, on `background.raised.high`.
+- Left and right borders `┃` in the severity color; padding 1 cell.
+- One message, truncated with `…` to the row; a click dismisses it. A later
+  notice replaces the current one and restarts the timer.
 - Severity changes only the rail color; the fill stays `background.raised.high`.
 
 ### Help
 
-A 60-cell centered dialog titled `Help`, close label `esc`. Groups such as
-`Vault`, `Sync`, and `Navigation`, each a bold heading followed by rows: a
-shortcut column of 17 cells in `text.base`, then the description in
-`text.muted`. The body scrolls. The app footer reads
-`↑↓ scroll · enter close · esc back`; `enter` closes Help back to the screen
-that opened it.
+A 60-cell centered dialog titled `Help`, close label `esc`. Groups are `Keys`,
+`Search`, `Vault`, `Copy`, `Navigation`, `Palette`, `Forms`, and `Mouse`, each a
+bold heading followed by rows: a shortcut column of 17 cells (13 below 60
+columns) in `text.base`, then the description in `text.muted`. The body
+scrolls. The app footer reads `↑↓ scroll · enter close · esc back`; `enter` and
+`esc` close Help back to the screen and focus that opened it.
 
 ### Footer
 
@@ -356,55 +371,74 @@ One row at the bottom, page padding, `gap 2`:
 
 - Left: location or scope in `text.muted`: `apw` on the dashboard, `help` in
   the help dialog, and `vault / <category>` with ` / <query>` while filtering.
+  Below 50 columns it uses the category label, or the query while filtering.
 - Right: hints as `key label`, each key in `text.base` and each label in
   `text.muted`, groups joined by ` · `.
 - Below 60 columns the hints keep as many whole `key label` groups as fit and
   drop the rest; a key never appears without its label. The location keeps at
-  most 28 cells.
+  most 28 cells, and both sides are measured against the same width so a hint
+  never clips its label.
 
 ### Prompt
 
-The composer is opencode's prompt, not a bordered input.
+The composer is a three-row field with a one-cell heavy border on all four
+sides, so the input always reads as a box.
 
-- Left border `┃`, no other sides. Border color `border.base`; the focused
-  color is the active accent.
-- Surface one step below `raised.base`; padding 1 row above and 2 cells at the
-  sides (1 below 44 columns).
-- Placeholder `Search the vault` in `text.muted`.
-- Bottom cap: a `╹` corner under the rail and a `▀` fill row, so the box ends
-  without a full border.
-- A metadata row under the input: scope on the left, mode or count on the
-  right, both `text.muted`.
-- A footer row under it with the context hints.
+```text
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃  Search the vault             ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+```
+
+- Border `text.faint`; `text.base` while the composer owns focus.
+- Surface `panel`; padding 2 cells at the sides.
+- Placeholder on the dashboard is `Search the vault, or press ctrl+p for
+  commands`; on a category screen it is `Search <Category>, or press ctrl+p for
+  commands`. Under 50 cells the box drops the suffix: `Search the vault`, or
+  `Search <Category>`. Placeholder text is `text.muted`.
+- `/` focuses the box from another pane; when the box already has focus and the
+  query is empty, `/` is swallowed instead of searching for a slash.
+- On the dashboard the box is the centered column's prompt; in the category and
+  detail screens it sits directly above the footer.
+- The palette replaces the box with its own borderless search row.
 
 ## Interaction
 
 | Key | Action |
 | --- | --- |
-| `ctrl+p` | Open the palette |
-| `/` | Open the palette from the list or detail |
-| `↑` `↓` | Move the cursor with wrap |
-| `ctrl+n` `ctrl+p` | Move the cursor with wrap, inside lists |
-| `pgup` `pgdn` | Move 10 rows |
+| `ctrl+p` | Open the command palette |
+| `/` | Focus the search composer |
+| `↑` `↓` | Move the cursor, with wrap |
+| `pgup` `pgdn` | Page the list; scroll the detail pane |
 | `home` `end` | First or last row |
-| `alt+up` `alt+down` | Previous or next group |
-| `enter` | Open, run, or submit |
+| `alt+up` `alt+down` | Previous or next palette group |
+| `enter` | Open the row or run the palette command |
 | `esc` | Unwind one layer |
-| `tab` `shift+tab` | Move focus |
-| `ctrl+c` | Close the palette or dialog; at the base screen, quit |
+| `tab` | Move focus, skipping a closed detail pane |
+| `shift+tab` | Previous field inside a dialog |
+| `ctrl+c` | Close the dialog, then quit at the base screen |
 | `ctrl+z` | Suspend |
-| `y` | Copy the password, from the detail pane |
-| `o` | Copy the one-time code |
+| `y` | Copy the password of the selected item |
+| `o` | Copy its one-time code |
+| `1` `2` ... `9` | Copy the numbered detail field |
 | `r` | Reveal the password for 20 seconds |
 | `e` | Edit the item |
 | `t` | Move to Recently Deleted |
 | `s` | Restore |
-| `g` | Add or remove a group |
+| `g` | Change the group |
 | `u` | Undo the last trash |
 | `l` `v` | Keep the local change or take the remote version |
 
-Typing in the list filters it. The single-key vault actions above run while
-the detail pane has focus; `tab` moves there from the list.
+Typing in the composer filters the current list. On the dashboard the same
+query searches Logins, Notes, Wi-Fi, Passkeys, and Groups; the heading becomes
+`Results`, non-login rows carry their category, and an empty search reads
+`No matches for "<query>"`. The vault actions and the number keys run in both
+List and Detail focus.
+
+Mouse: click a tab, a row, a palette row, or a numbered detail field; the
+wheel scrolls the pane under the pointer, the palette, and Help; a click on the
+scrim closes a dialog or the palette; a click on a toast dismisses it. Form
+fields focus on click.
 
 Modal layers are a stack, not flags. Opening a dialog pushes a modal layer that
 removes every base layer from reach; closing it restores focus to the widget
@@ -416,14 +450,15 @@ focused.
 
 | Width | Change |
 | --- | --- |
-| under 44 | Page padding 1; prompt padding 1; footer hints collapse |
-| under 60 | Tabs truncate to first letters with overflow counts; dialog footer stacks; modal width clamps to terminal - 2 |
-| under 96 | List and detail stack instead of splitting |
+| under 44 | Page padding 1; footer hints drop whole pairs; wordmark compacts to `apw` |
+| under 60 | Tabs that do not fit are dropped with an `›N` marker; modal width clamps to terminal - 2 |
+| under 96 | One pane at a time: the list, or the detail after Enter |
 | 96 and up | List 42%, detail the rest |
-| 120 and up | Full two-column dashboard, six recents |
+| 120 and up | Six recents on the dashboard |
 
-Below 40 columns or 16 rows the interface shows the compact dashboard only:
-logo, status, prompt, and footer.
+Below 44 columns the page padding drops to 1 and hints keep only the pairs that
+fit. At 40x16 the browser keeps one pane at a time and the list shows the
+composer, the rows that fit, and the footer.
 
 ## Truncation
 
@@ -432,25 +467,9 @@ logo, status, prompt, and footer.
 | Titles, labels, hints | Cut at the cell budget, append `…` |
 | Paths | Keep the root and basename, replace the middle with `…<sep>` |
 | Metadata columns | Right align; truncate from the left |
-| Tab overflow | `‹N` and `N›` |
+| Tab overflow | `›N` |
 | Picker values | `‹ value ›` |
-| Actions | `title key`, never wrapped |
-
-## Gap from today
-
-| Today | Target |
-| --- | --- |
-| ANSI slot palette, blue selection | System-derived tokens, cyan interactive steps |
-| Solid 5-row block wordmark | Shadow letterforms at 25% tint, opencode breakpoints |
-| Bordered composer box | `┃` rail, raised surface, `╹▀` base |
-| 64-cell bordered modal | 60/88/116 borderless dialogs on a scrim |
-| Borderless detail with 14-cell labels | 12-cell muted labels, 2-cell page padding |
-| Two-line list rows | One-line rows with inline muted description |
-| Text blob group picker | Dialog list with rail and `▪` |
-| Single overwritten banner | Toast queue, severity rail, 5 seconds |
-| Footer hints hard-coded | Hints resolved from the key map |
-| `ctrl+c` quits everywhere | Escape ladder, `ctrl+c` clears or closes first |
-| Dashboard left column | Centered home layout with footer bar |
+| Actions | `[label]`, never wrapped |
 
 ## Verification
 
