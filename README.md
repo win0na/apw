@@ -36,27 +36,27 @@ packages are x86_64; on aarch64 use Cargo. Every method needs `libdbus-1`.
 
 ## Sign in
 
-Run `apw` and type `/login`. The wizard asks for the Apple ID password, a
-two-factor code when Apple asks, and your escrow passcode, then joins the trust
-circle and syncs. The passcode spends one of about ten attempts and is never
-stored.
+Run `apw`, then run `login` from the command palette (`ctrl+p`). The wizard
+asks for the Apple ID password, a two-factor code when Apple asks, and your
+escrow passcode, then joins the trust circle and syncs. The passcode spends one
+of about ten attempts and is never stored.
 
 For scripts and the timer, `apw login` and `apw sync` run the same steps.
 
 ## Use the interface
 
-Run `apw`. Type to filter, `/` opens the command palette, and `enter` opens the
-selected item.
+Run `apw`. Type to search the vault, `ctrl+p` opens the command palette, and
+`enter` opens the highlighted result, or the Logins list when no query is set.
 
 | Key | Action |
 | --- | --- |
 | `y` | Copy the password |
 | `o` | Copy the current one-time code |
 | `r` | Reveal the password for 20 seconds |
-| `e` | Edit the item |
+| `e` / `a` | Edit the item, or add a login |
 | `t` | Move the item to Recently Deleted |
 
-The full key map is in [Operate](docs/operate.md).
+The in-app Help lists every key and mouse target.
 
 ## Command line
 

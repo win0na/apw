@@ -6,6 +6,10 @@
 //! background, the neutral ramp is built from it, and each accent is laid out
 //! on the same OKLCH step profile. Values are not hand-picked; they are
 //! recomputed for whatever palette the terminal reports.
+//!
+//! Accents and hints are then lifted through OKLCH lightness until small text
+//! clears WCAG AA against the dialog surface, so a dim seed such as `#800000`
+//! still reads on a dark page without losing its hue.
 
 use opentui::prelude::Color;
 use opentui::term::TerminalPalette;
@@ -56,6 +60,9 @@ pub struct Tokens {
 }
 
 const STEPS: [usize; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+
+/// The WCAG AA floor for small text, measured against the dialog surface.
+const SMALL_TEXT: f64 = 4.5;
 
 struct Profile {
     surface: [f64; 10],
@@ -381,6 +388,43 @@ fn color(value: Rgba) -> Color {
     Color::rgba(value.r, value.g, value.b, value.a)
 }
 
+/// Lifts `color` away from `surface` until small text clears `target` there.
+///
+/// The move is in OKLCH lightness, so the hue and chroma the terminal seed
+/// gave the accent survive; `fit_oklch` trims chroma only at the gamut edge.
+/// A surface darker than the color makes it lighter, a lighter surface makes
+/// it darker, and a color that already passes comes back untouched.
+fn legible(surface: Rgba, color: Rgba, target: f64) -> Rgba {
+    let base = to_oklch(color);
+    let at = |lightness: f64| {
+        oklch_to_rgba(Oklch {
+            l: lightness,
+            ..base
+        })
+    };
+    if contrast(at(base.l), surface) >= target {
+        return color;
+    }
+    let toward = if contrast(at(1.0), surface) >= contrast(at(0.0), surface) {
+        1.0
+    } else {
+        0.0
+    };
+    let (mut near, mut far) = (base.l, toward);
+    if contrast(at(far), surface) < target {
+        return at(far);
+    }
+    for _ in 0..16 {
+        let middle = (near + far) / 2.0;
+        if contrast(at(middle), surface) >= target {
+            far = middle;
+        } else {
+            near = middle;
+        }
+    }
+    at(far)
+}
+
 impl Tokens {
     /// The System palette for a terminal, or the ANSI fallback when the
     /// terminal reported nothing usable.
@@ -396,6 +440,9 @@ impl Tokens {
             Mode::Dark => neutral.scale[7],
             Mode::Light => neutral.scale[8],
         };
+        // The terminal's own foreground already answers to its background;
+        // every accent and hint is lifted to small-text contrast instead.
+        let ink = |value: Rgba| color(legible(dialog, value, SMALL_TEXT));
         Self {
             mode: seeds.mode,
             page: Color::TRANSPARENT,
@@ -407,15 +454,15 @@ impl Tokens {
             selected_meta: color(interactive[2]),
             text: color(neutral.scale[1]),
             muted: color(neutral.scale[2]),
-            faint: color(neutral.scale[3]),
+            faint: ink(neutral.scale[3]),
             rail: color(seeds.border),
             scrollbar: color(seeds.border_active),
-            formfield: color(interactive[4]),
-            error: color(seeds.red),
-            warning: color(seeds.yellow),
-            success: color(seeds.green),
-            info: color(interactive[4]),
-            destructive: color(seeds.red),
+            formfield: ink(interactive[4]),
+            error: ink(seeds.red),
+            warning: ink(seeds.yellow),
+            success: ink(seeds.green),
+            info: ink(interactive[4]),
+            destructive: ink(seeds.red),
             dialog: color(dialog),
             shadow: color(tint(seeds.background, seeds.text, 0.25)),
         }
@@ -485,7 +532,8 @@ mod tests {
         assert_eq!(tokens.max, expected("47456a"));
         assert_eq!(tokens.text, expected("cdd6f4"));
         assert_eq!(tokens.muted, expected("aeaeae"));
-        assert_eq!(tokens.faint, expected("7d82a2"));
+        // `faint` matches opencode's ramp before the small-text lift; see
+        // `small_text_clears_wcag_aa_on_the_dialog` for the value it ends on.
         assert_eq!(tokens.dialog, expected("323051"));
     }
 
@@ -511,13 +559,55 @@ mod tests {
         assert_eq!(tokens.mode, Mode::Light);
         assert_eq!(tokens.text, expected("cdd6f4"));
         assert_eq!(tokens.muted, expected("4b4b4b"));
-        assert_eq!(tokens.faint, expected("e5e9f8"));
         assert_eq!(tokens.panel, expected("f6f6f6"));
         assert_eq!(tokens.hover, expected("ededed"));
         assert_eq!(tokens.max, expected("e8e8e8"));
         assert_eq!(tokens.selected, expected("edf2f1"));
         assert_eq!(tokens.selected_meta, expected("6a7170"));
         assert_eq!(tokens.dialog, expected("f7f7f7"));
+    }
+
+    fn opaque(value: Color) -> Rgba {
+        Rgba::new(value.r, value.g, value.b, 255)
+    }
+
+    /// The tokens the interface paints words in, plus the focus accent.
+    fn small_text(tokens: &Tokens) -> [(&'static str, Color); 9] {
+        [
+            ("text", tokens.text),
+            ("muted", tokens.muted),
+            ("faint", tokens.faint),
+            ("error", tokens.error),
+            ("warning", tokens.warning),
+            ("success", tokens.success),
+            ("info", tokens.info),
+            ("destructive", tokens.destructive),
+            ("formfield", tokens.formfield),
+        ]
+    }
+
+    #[test]
+    fn small_text_clears_wcag_aa_on_the_dialog() {
+        let fallback = Tokens::fallback();
+        assert_eq!(fallback.dialog, expected("111111"));
+        for tokens in [fallback, tokens(&catppuccin())] {
+            let dialog = opaque(tokens.dialog);
+            let surface = format!(
+                "#{:02x}{:02x}{:02x}",
+                tokens.dialog.r, tokens.dialog.g, tokens.dialog.b
+            );
+            for (name, value) in small_text(&tokens) {
+                let ink = opaque(value);
+                let ratio = contrast(ink, dialog);
+                assert!(
+                    ratio >= SMALL_TEXT,
+                    "{name} #{:02x}{:02x}{:02x} on {surface} is {ratio:.2}:1",
+                    value.r,
+                    value.g,
+                    value.b
+                );
+            }
+        }
     }
 
     #[test]

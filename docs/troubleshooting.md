@@ -10,7 +10,8 @@ prints help and exits. Run it in a terminal, or use a subcommand.
 
 ## `no snapshot at ...; run apw login first`
 
-The snapshot file is missing. Run `apw`, then `/login` and `/sync`; a script
+The snapshot file is missing. Run `apw`, then `ctrl+p` and `login`, `ctrl+p`
+and `sync`; a script
 runs `apw login` and `apw sync`.
 
 ## `apw` asks for a passphrase and then cannot decrypt
@@ -67,7 +68,7 @@ cargo build --release --locked --no-default-features --features tui
 Apple rejected the device identity, or a configured anisette server did not
 answer. If `APW_ANISETTE_URL` or `anisette_url` is set, check that the server is
 reachable. Otherwise delete `$XDG_STATE_HOME/apw/adi/` and sign in again; `apw`
-provisions a new identity. Then run `/login --refresh` in the interface, or
+provisions a new identity. Then run `login --refresh` from the palette, or
 `apw login --refresh`, to re-read the service URLs.
 
 ## `apw login` reports `GSA answered HTTP 503`
@@ -86,7 +87,7 @@ and Apple returns that entry only to a macOS client. A session created while
 `apw` sent the literal `<macOS;` token signed in as a Windows client, so its map
 lists dataclasses only and the escrow proxy is missing.
 
-Sign in again with `/login` in the interface, or `apw login`, to obtain a macOS
+Sign in again with `login` from the palette, or `apw login`, to obtain a macOS
 session. If the URL is still missing, the macOS identity is being refused; check
 for a 503 as above.
 
@@ -105,18 +106,18 @@ passcode before trying again; repeated failures can exhaust the recovery record.
 ## `sync` refuses because of the floor
 
 The previous sync finished less than 300 seconds ago. Wait, or use `--force` /
-`/sync --force` when the previous run is done.
+`ctrl+p` and `sync --force` when the previous run is done.
 
 ## `sync` says the session expired
 
-The stored tokens are no longer accepted. Run `/login` in the interface, or
+The stored tokens are no longer accepted. Run `login` from the palette, or
 `apw login`. The peer is kept, so the join is not repeated unless you pass
 `--join`.
 
 ## A shared group is empty
 
-Shared items appear only after a sync reads them back. Run `/sync` in the
-interface, or `apw sync`, then open **Groups** or run `apw group show <group>`. A group whose protection cannot be opened
+Shared items appear only after a sync reads them back. Run `ctrl+p` and `sync`
+in the interface, or `apw sync`, then open **Groups** or run `apw group show <group>`. A group whose protection cannot be opened
 still appears by name when `apw` journaled it.
 
 ## The timer does not fire
@@ -135,15 +136,18 @@ missing passphrase leaves an error in the journal.
 
 The interface reloads the snapshot when its modification time changes, checked
 every few seconds and after its own writes. A file copied in with an old mtime
-can be missed. Run `/sync` or restart the interface.
+can be missed. Run `ctrl+p` and `sync`, or restart the interface.
 
 ## Copying a password does nothing
 
 `apw` uses the system clipboard when it can and falls back to OSC 52. Your
 terminal must allow clipboard writes; over SSH, enable clipboard integration in
-the terminal. If both paths fail, select the text after pressing `r`.
+the terminal. If both paths fail, press `r` to read the password on screen.
 
 ## The interface is too narrow
 
-Below 60 columns the dashboard drops the right column and hides the wordmark.
-Below 40 columns the layout is not supported. Widen the terminal or use the CLI.
+Below 96 columns the list and the detail share one pane; Enter opens the detail
+and Escape returns to the list. Below 44 columns the page padding drops to 1 and
+the wordmark compacts to `apw`; below 12 rows the wordmark is hidden. The
+interface is supported down to 40x16. Below that, widen the terminal or use the
+CLI.

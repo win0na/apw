@@ -5,7 +5,11 @@
 
 pub mod app;
 pub mod data;
+pub mod fields;
+pub mod keys;
+pub mod mouse;
 pub mod page;
+pub mod search;
 pub mod secret;
 pub mod theme;
 pub mod view;

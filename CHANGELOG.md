@@ -13,6 +13,12 @@ Changes worth knowing between releases. 0.5.0 covers everything since `v0.3.0`;
   column, a grouped command palette, and footer hints drawn from the live keys.
 - The dashboard is a centered column: wordmark, status, counts, prompt, then
   `Recent`. The category strip carries counts and overflow markers.
+- The composer is a three-row box with a heavy border on all four sides. `/`
+  focuses it, and typing searches the whole vault from the dashboard.
+- Detail fields carry numbers 1-9; the number copies that field, and clicking
+  the number does the same. Vault actions work in List and Detail focus.
+- The footer and Help read one key table, and every mouse target works: tabs,
+  rows, numbered fields, palette rows, the scrim, toasts, and the wheel.
 
 ### Fixed
 
@@ -29,7 +35,35 @@ Changes worth knowing between releases. 0.5.0 covers everything since `v0.3.0`;
   and `enter` closes it back to the screen that opened it.
 - Footer hints drop whole key and label pairs at narrow widths instead of
   leaving bare keys.
-- Copy actions report success or a missing value in a toast.
+- Copy actions report success or a missing value in a toast. A notice replaces
+  the footer line instead of covering the content, and a click restores it.
+- The footer sizes the location and the hints from one width, keeps only whole
+  key and label pairs, and shows the category or the query below 50 columns.
+- The palette keeps its own query, so closing it restores the vault query and
+  the selection it had before.
+- Switching category or closing the detail pane clears its scroll and focus;
+  Help returns to the screen and focus that opened it.
+- A later toast no longer disappears at the first toast's deadline.
+- The modal body clears after review, so returning to the form no longer keeps
+  a blank body row or a stale title.
+- Form fields stay reachable on short terminals, and confirm dialogs show their
+  title, body, and hints at 40 columns.
+- Dashboard results are searchable and navigable, open in their own category,
+  and keep the query when the palette opens.
+- Forms show a non-colour focus cue, clear a validation error on the first edit,
+  keep the whole review on screen, and return from review to the focused field.
+- The sign-in wizard shows its step and steps back before it closes.
+- Confirm dialogs show a full-width action band with keep and discard, danger
+  styling, and tab between the actions.
+- Small text tokens meet 4.5:1 on the dialog surface in the fallback and
+  Catppuccin palettes.
+- A toast is a footer notice, so it never covers the detail title or the first
+  rows; the list and detail stay readable while it is shown.
+- The palette accepts `list notes`, keeps `quit` last, and groups stay in
+  category order with commands last.
+- Dashboard results scroll with the cursor, Help leaves a gap between the key
+  and its description, and the composer placeholder shortens at 40 columns
+  instead of clipping a key name.
 
 ## [0.5.1] - 2026-11-27
 
