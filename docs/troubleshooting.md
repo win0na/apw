@@ -80,6 +80,29 @@ means both were refused. Check a configured anisette server, or delete
 `$XDG_STATE_HOME/apw/adi/` so the next sign-in provisions a new identity. A
 fresh identity can be refused for a few minutes; retry after a short wait.
 
+## `apw login` says `error sending request`
+
+The TLS handshake to an Apple host failed before any credential was sent. The
+message after `error sending request` names the cause, for example `invalid
+peer certificate: UnknownIssuer`.
+
+`apw` adds the Apple Root CA and Apple Root CA - G3 as extra anchors beside the
+platform store, so neither replaces the system anchors and a bundle that omits
+them is not the cause. If the error persists, a proxy, a firewall, or a TLS
+interceptor is replacing the certificate chain.
+
+`curl` and `openssl` verify against the system store only, so they can report an
+unknown CA on a system where `apw` signs in. Use them to inspect the chain, not
+to decide whether `apw` can connect:
+
+```sh
+openssl s_client -connect gsa.apple.com:443 -servername gsa.apple.com -showcerts </dev/null
+```
+
+Apple's chain ends at `Apple Root CA` or `Apple Root CA - G3`. A different
+issuer means the network path rewrites TLS; fix the proxy or run `apw` without
+it.
+
 ## `the session has no escrow URL`
 
 The escrow proxy URL comes from the `keychainsync` entry of Apple's service map,

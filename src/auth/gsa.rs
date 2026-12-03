@@ -83,8 +83,7 @@ impl Gsa {
             .unwrap_or_else(|| DEFAULT_ENDPOINT.to_string());
         Self {
             client: {
-                crate::install_tls_provider();
-                reqwest::Client::builder()
+                crate::http_client_builder()
                     .http1_only()
                     .pool_max_idle_per_host(0)
                     .connect_timeout(Duration::from_secs(10))

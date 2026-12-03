@@ -22,6 +22,9 @@ Changes worth knowing between releases. 0.5.0 covers everything since `v0.3.0`;
 
 ### Fixed
 
+- Apple sign-in works when the system CA bundle omits one of Apple's roots.
+  `apw` adds the Apple Root CA and Apple Root CA - G3 to the trust anchors its
+  HTTP client uses, so the TLS handshake succeeds before SRP and two-factor run.
 - Closing the command palette restores the prompt and footer instead of leaving
   the search bar over the page. Help and forms return the layout to the base
   screen.
