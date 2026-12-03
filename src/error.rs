@@ -24,7 +24,7 @@ pub enum Error {
     TomlEncode(#[from] toml::ser::Error),
     #[error("cannot decrypt the snapshot: wrong key or damaged file")]
     Aead,
-    #[error(transparent)]
+    #[error("{}", describe_http(.0))]
     Http(#[from] reqwest::Error),
     #[error("GSA answered HTTP {0}")]
     GsaStatus(reqwest::StatusCode),
@@ -69,6 +69,19 @@ impl Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Flatten reqwest's error chain. Its `Display` stops at "error sending
+/// request", which hides the TLS or connection cause that actually failed.
+fn describe_http(error: &reqwest::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
 
 #[cfg(test)]
 mod tests {

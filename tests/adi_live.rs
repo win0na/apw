@@ -90,10 +90,11 @@ impl GrandSlamReply {
 }
 
 async fn init(identity: &Identity) -> GrandSlamReply {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut body = Vec::new();
     plist::to_writer_xml(&mut body, &init_body(identity)).unwrap();
-    let response = reqwest::Client::new()
+    let response = apw::http_client_builder()
+        .build()
+        .unwrap()
         .post("https://gsa.apple.com/grandslam/GsService2")
         .header("Content-Type", "text/x-xml-plist")
         .header("Accept", "*/*")
