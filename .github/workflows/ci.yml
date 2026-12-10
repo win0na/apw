@@ -58,7 +58,8 @@ jobs:
           set -euo pipefail
           tmp=$(mktemp -d)
           tar -xzf dist/apw-*.tar.gz -C "$tmp"
-          bin=$(find "$tmp" -type f -path '*/bin/apw' | head -1)
+          name=$(basename dist/apw-*.tar.gz .tar.gz)
+          bin="$tmp/$name/bin/apw"
           file "$bin" | grep -q "$(uname -m)"
           unset APW_PASSPHRASE
           export APW_CONFIG_DIR="$tmp/config" APW_DATA_DIR="$tmp/data" APW_STATE_DIR="$tmp/state"
