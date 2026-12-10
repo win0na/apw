@@ -153,6 +153,10 @@ file-based keychain. The supported third-party route is the
 for `anix.invalid`. See Apple's [TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
 and [App access to saved passwords](https://support.apple.com/guide/security/app-access-to-saved-passwords-sec8762eb992/1/web/1).
 
+The Mac must be signed in to the same Apple ID with iCloud Keychain on, so the
+item reaches it. The Passwords app shows the login, but an unentitled process
+cannot query it.
+
 `apw` does not query the keychain; it reads its own CloudKit snapshot. The macOS
 command-line build reads the item after `apw login` and, when the trust needs
 it, `apw join`. On a host without that build, export and move the file:
@@ -167,8 +171,9 @@ environment value you can see in `ps`, or a shell history line.
 
 An item written before the account was split keeps the old account `anix` and
 may have no sidecar title; export it with `apw export anix`. After the new item
-is stored, remove the old one by record id (`apw list anix`, then
-`apw rm --id ID --yes`) so only one copy of the age key remains.
+is stored, remove the old one by record id (`apw list anix --json` includes the
+id; then `apw rm --id ID --yes`). The removed item stays in Recently Deleted
+for 30 days; empty it there or in the Passwords app if the copy must go sooner.
 
 ## A shared group is empty
 

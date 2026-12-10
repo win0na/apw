@@ -359,19 +359,25 @@ fn select_export<'a>(entries: &[&'a Entry], query: &str) -> Result<&'a Entry> {
 /// never let the plaintext overwrite one of apw's own files or anything else
 /// inside the config, data, or state directory.
 fn validate_export_path(path: &std::path::Path, force: bool, paths: &Paths) -> Result<()> {
+    use std::path::Component;
+
     if path.as_os_str().is_empty() {
         return Err(Error::Invalid("the output path is empty".into()));
     }
-    let Some(target) = normalized_path(path) else {
+    if path
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(Error::Invalid("the output path must not contain ..".into()));
+    }
+    let Some(target) = resolved_path(path) else {
         return Err(Error::Invalid(format!(
             "cannot resolve the output path {}",
             path.display()
         )));
     };
     for dir in [&paths.config_dir, &paths.data_dir, &paths.state_dir] {
-        let Some(dir) = normalized_path(dir) else {
-            continue;
-        };
+        let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         if target.starts_with(&dir) {
             return Err(Error::Invalid(format!(
                 "refusing to write inside {}",
@@ -408,30 +414,31 @@ fn validate_export_path(path: &std::path::Path, force: bool, paths: &Paths) -> R
     Ok(())
 }
 
-/// Resolve `.` and `..` without touching the filesystem. `std::path::absolute`
-/// keeps `..`, which would let a destination escape the directory checks.
-fn normalized_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    use std::path::Component;
-
+/// Resolve the deepest existing ancestor with the filesystem, then append the
+/// missing components. This resolves a symlinked parent, which a lexical
+/// normalization cannot see. The path must not contain `..`; the caller checks
+/// that first.
+fn resolved_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let absolute = std::path::absolute(path).ok()?;
-    let mut out = std::path::PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
+    let mut current = absolute.as_path();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(mut resolved) = std::fs::canonicalize(current) {
+            for part in missing.iter().rev() {
+                resolved.push(part);
             }
-            Component::Normal(name) => out.push(name),
+            return Some(resolved);
         }
+        let name = current.file_name()?.to_os_string();
+        missing.push(name);
+        current = current.parent()?;
     }
-    Some(out)
 }
 
 fn same_path(left: &std::path::Path, right: &std::path::Path) -> bool {
     match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
-        _ => match (normalized_path(left), normalized_path(right)) {
+        _ => match (resolved_path(left), resolved_path(right)) {
             (Some(left), Some(right)) => left == right,
             _ => false,
         },

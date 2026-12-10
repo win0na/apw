@@ -65,7 +65,7 @@ pub fn load(config: &mut Config, paths: &Paths) -> Result<SnapshotKey> {
         return Ok(key);
     }
 
-    let passphrase = read_passphrase()?;
+    let passphrase = read_passphrase(paths)?;
     let key = derive_from_passphrase(config, paths, &passphrase, false)?;
     remember_session(paths, &key);
     Ok(key)
@@ -206,7 +206,7 @@ fn read_keyfile(paths: &Paths) -> Result<Option<[u8; KEY_LEN]>> {
 
 #[cfg(not(feature = "secret-service"))]
 fn create_keyfile(paths: &Paths) -> Result<[u8; KEY_LEN]> {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     if let Some(key) = read_keyfile(paths)? {
         return Ok(key);
@@ -215,6 +215,8 @@ fn create_keyfile(paths: &Paths) -> Result<[u8; KEY_LEN]> {
         .recursive(true)
         .mode(0o700)
         .create(&paths.state_dir)?;
+    // `Paths::ensure` may have created the directory first with a wider mode.
+    std::fs::set_permissions(&paths.state_dir, std::fs::Permissions::from_mode(0o700))?;
     let key = random_key();
     let text = format!("{}\n", encode_key(&key));
     crate::config::write_private(&keyfile_path(paths), text.as_bytes())?;
@@ -481,18 +483,27 @@ mod secret_service {
     }
 }
 
-fn read_passphrase() -> Result<String> {
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        let hint = if cfg!(feature = "secret-service") {
-            "no snapshot key; set APW_PASSPHRASE or unlock Secret Service"
-        } else {
-            "no snapshot key; restore $XDG_STATE_HOME/apw/snapshot.key or set APW_PASSPHRASE"
-        };
-        return Err(Error::Message(hint.into()));
+fn read_passphrase(paths: &Paths) -> Result<String> {
+    #[cfg(not(feature = "secret-service"))]
+    {
+        Err(Error::Message(format!(
+            "no snapshot key; restore {}",
+            keyfile_path(paths).display()
+        )))
     }
-    rpassword::prompt_password("apw passphrase: ")
-        .map_err(|error| Error::Message(format!("cannot read passphrase: {error}")))
+
+    #[cfg(feature = "secret-service")]
+    {
+        let _ = paths;
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return Err(Error::Message(
+                "no snapshot key; set APW_PASSPHRASE or unlock Secret Service".into(),
+            ));
+        }
+        rpassword::prompt_password("apw passphrase: ")
+            .map_err(|error| Error::Message(format!("cannot read passphrase: {error}")))
+    }
 }
 
 fn derive_from_passphrase(

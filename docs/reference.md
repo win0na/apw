@@ -53,7 +53,10 @@ Without `--out` it writes the value and one newline to stdout, and `--json` is
 refused. With `--out` it writes the bytes with mode 0600, creates missing
 parents with mode 0700, prints nothing, and refuses an existing file unless
 `--force` is given. It never writes inside apw's config, data, or state
-directory. A record whose password is empty or not UTF-8 is treated as absent.
+directory, and the path must not contain `..`. A record whose password is empty
+or not UTF-8 is treated as absent. `--id` selects the record and skips the name
+match. stdout adds a newline when the value has none; `--out` writes the exact
+bytes.
 
 ### Write
 

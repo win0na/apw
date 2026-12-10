@@ -1229,6 +1229,12 @@ fn export_uses_the_keyfile_without_a_passphrase() {
     let key = dir.path().join("state/snapshot.key");
     let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
+    let state_mode = std::fs::metadata(dir.path().join("state"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(state_mode, 0o700);
 
     apw(&dir)
         .env_remove("APW_PASSPHRASE")
@@ -1237,6 +1243,17 @@ fn export_uses_the_keyfile_without_a_passphrase() {
         .success()
         .stdout("hunter2\n");
 
+    let before = std::fs::read(&key).unwrap();
+    apw(&dir)
+        .env_remove("APW_PASSPHRASE")
+        .args(["export", "Example", "--out"])
+        .arg(&key)
+        .arg("--force")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing to write inside"));
+    assert_eq!(std::fs::read(&key).unwrap(), before);
+
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
     apw(&dir)
         .env_remove("APW_PASSPHRASE")
@@ -1244,6 +1261,24 @@ fn export_uses_the_keyfile_without_a_passphrase() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("mode 0600"));
+}
+
+#[test]
+fn export_refuses_a_symlinked_state_directory() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+    let link = dir.path().join("state-link");
+    std::os::unix::fs::symlink(dir.path().join("state"), &link).unwrap();
+
+    apw(&dir)
+        .arg("export")
+        .arg("Example")
+        .arg("--out")
+        .arg(link.join("snapshot.key"))
+        .arg("--force")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing to write inside"));
 }
 
 #[test]
@@ -1298,7 +1333,7 @@ fn export_refuses_parent_traversal_into_the_snapshot() {
         .arg("--force")
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("refusing to write inside"));
+        .stderr(predicate::str::contains("must not contain .."));
     assert_eq!(std::fs::read(&snapshot).unwrap(), before);
 }
 
