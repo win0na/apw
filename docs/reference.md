@@ -33,6 +33,8 @@ the account, source, counts, last sync, and snapshot path.
 ```sh
 apw list [QUERY] [--personal] [--group GROUP]
 apw get QUERY [--username USER] [--group GROUP] [--personal] [--password-only]
+apw export QUERY [--id ID] [--username USER] [--group GROUP] [--personal]
+           [--out FILE] [--force]
 apw wifi [QUERY]
 apw notes [QUERY]
 apw otp [QUERY]
@@ -44,6 +46,14 @@ apw trash [QUERY]
 `--password-only` prints one password per match, with no JSON and no labels.
 `otp QUERY` prints one code; `otp` without a query lists every code and the
 seconds left in the TUI.
+
+`export` writes exactly one login's password for a script. The query must match
+a name or username exactly; a partial or empty query never dumps a secret.
+Without `--out` it writes the value and one newline to stdout, and `--json` is
+refused. With `--out` it writes the bytes with mode 0600, creates missing
+parents with mode 0700, prints nothing, and refuses an existing file unless
+`--force` is given. It never replaces apw's own files. A record whose password
+is empty or not UTF-8 is treated as absent.
 
 ### Write
 
@@ -102,6 +112,7 @@ export reads the snapshot only.
 | `$XDG_DATA_HOME/apw/snapshot.lock` | Per-operation lock file |
 | `$XDG_STATE_HOME/apw/state.json` | Last sync, source, counts, failures, retry time |
 | `$XDG_STATE_HOME/apw/adi/{macos,windows}.json` | Device identity files, mode 0600 in a mode 0700 directory |
+| `$XDG_STATE_HOME/apw/snapshot.key` | Snapshot key for builds without Secret Service, mode 0600 |
 | `$XDG_CONFIG_HOME/apw/config.lock` | Config read-modify-write lock |
 
 The snapshot is written to a mode 0600 temporary file and renamed into place.
@@ -173,7 +184,8 @@ Exit codes:
 | 6 | Snapshot locked or cannot decrypt |
 
 When stdout is a pipe, JSON is the default. `--wide`, `--no-header`,
-`--password-only`, a bare `apw otp QUERY`, and a terminal keep text output.
+`--password-only`, `export`, a bare `apw otp QUERY`, and a terminal keep text
+output.
 
 ## Snapshot format
 

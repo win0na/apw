@@ -91,6 +91,34 @@ pub enum Command {
         #[arg(long)]
         password_only: bool,
     },
+    /// Write one login's password to a private file or stdout.
+    ///
+    /// The match must be unique, so a script cannot receive two passwords.
+    /// `--out` creates missing parents with mode 0700 and writes the file
+    /// with mode 0600; nothing is printed. An existing file is kept unless
+    /// `--force` is given.
+    Export {
+        /// Name or username. Must match exactly.
+        query: String,
+        /// Select the entry by record id.
+        #[arg(long)]
+        id: Option<String>,
+        /// Only entries with this username.
+        #[arg(long)]
+        username: Option<String>,
+        /// Only entries from one group.
+        #[arg(long)]
+        group: Option<String>,
+        /// Only entries that are not in a shared group.
+        #[arg(long)]
+        personal: bool,
+        /// Write to this file instead of stdout.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+        /// Replace an existing regular file.
+        #[arg(long)]
+        force: bool,
+    },
     /// List Wi-Fi networks.
     Wifi {
         /// Filter by network name.
@@ -519,6 +547,32 @@ fn execute(cli: Cli) -> Result<()> {
                 personal,
                 password_only,
                 style,
+            )
+        }
+        Command::Export {
+            query,
+            id,
+            username,
+            group,
+            personal,
+            out,
+            force,
+        } => {
+            if style.explicit_json {
+                return Err(crate::error::Error::Invalid(
+                    "export writes the password directly; --json is not supported".into(),
+                ));
+            }
+            commands::pw::export(
+                &paths,
+                &mut config,
+                &query,
+                id.as_deref(),
+                username.as_deref(),
+                group.as_deref(),
+                personal,
+                out.as_deref(),
+                force,
             )
         }
         Command::Wifi { query } => commands::pw::wifi(&paths, &mut config, query.as_deref(), style),

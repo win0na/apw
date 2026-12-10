@@ -541,6 +541,15 @@ report "N pending invites" without writing.
 `bendews/apw` (`0fb01c3`, GPL-3.0, TypeScript) shares the name and scope but
 has no group support; `apw` supersedes it.
 
+On macOS it runs the iCloud Passwords browser extension inside a headless
+Chromium and bridges to Apple's native messaging helper (`src/browser.ts`,
+`ext/bridge.js`), with a PIN at daemon start. That is the entitlement-gated
+helper path described above, not a keychain query, and it needs Chrome, the
+extension, and a browser profile. `apw` reads the same items through its own
+CloudKit client on both platforms; the macOS build is the command line only.
+The original's 8 KB Unix-socket fix (`4c4ec8c`) does not apply to an in-process
+CLI.
+
 **Licensing note.** rustpush is SSPL, not OSI-approved. Read it for wire-format facts
 (op numbers, field numbers, attribute keys) and reimplement; do not copy code into a
 GPL/MIT-licensed tree. Sank6 does exactly this and says so in RESEARCH.md.

@@ -5,7 +5,7 @@
   </picture>
   &nbsp;apw
 </h1>
-Apple Passwords on Linux, in the terminal.
+Apple Passwords in the terminal, on Linux and macOS.
 
 ![apw showing the login list with Example selected and its fields in the item pane](assets/apw-tui.png)
 
@@ -31,17 +31,17 @@ curl -fsSLO https://github.com/win0na/apw/releases/download/v0.5.1/apw_0.5.1_amd
 nix profile install github:win0na/apw          # Nix
 ```
 
-The script installs to `~/.local/bin`; add it to `PATH` if needed. Prebuilt
-packages are x86_64; on aarch64 use Cargo. Every method needs `libdbus-1`.
+The script installs to `~/.local/bin`; add it to `PATH` if needed. Linux
+packages are x86_64 and need `libdbus-1`; on aarch64 use Cargo. macOS tarballs
+cover arm64 and x86_64, and the build is the command line only.
 
 ## Sign in
 
 Run `apw`, then run `login` from the command palette (`ctrl+p`). The wizard
 asks for the Apple ID password, a two-factor code when Apple asks, and your
 escrow passcode, then joins the trust circle and syncs. The passcode spends one
-of about ten attempts and is never stored.
-
-For scripts and the timer, `apw login` and `apw sync` run the same steps.
+of about ten attempts and is never stored; `apw login` and `apw sync` run the
+same steps from a script or the timer.
 
 ## Use the interface
 
@@ -73,9 +73,9 @@ See [Reference](docs/reference.md).
 
 ## Requirements
 
-- Linux x86_64 or aarch64 with glibc, and `libdbus-1`.
-- An Apple ID with iCloud Passwords, Secret Service or `APW_PASSPHRASE`, and
-  network access on the first sign-in.
+- Linux x86_64 or aarch64 with glibc and `libdbus-1`; macOS 15 or newer on
+  arm64 or x86_64 for the command line.
+- An Apple ID with iCloud Passwords and network access on the first sign-in.
 
 ## Docs
 

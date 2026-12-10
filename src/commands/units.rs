@@ -1,10 +1,15 @@
 use crate::config::{Config, Paths};
 use crate::error::{Error, Result};
+
+#[cfg(target_os = "linux")]
 use crate::output;
 
+#[cfg(target_os = "linux")]
 const SERVICE: &str = include_str!("../../packaging/systemd/apw-sync.service");
+#[cfg(target_os = "linux")]
 const TIMER: &str = include_str!("../../packaging/systemd/apw-sync.timer");
 
+#[cfg(target_os = "linux")]
 pub fn run(paths: &Paths, _config: &Config, json: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let config_root = paths
@@ -35,4 +40,11 @@ pub fn run(paths: &Paths, _config: &Config, json: bool) -> Result<()> {
     println!("wrote {}", timer_path.display());
     println!("enable with: {hint}");
     Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn run(_paths: &Paths, _config: &Config, _json: bool) -> Result<()> {
+    Err(Error::Message(
+        "unit installation is Linux-only; use your platform's scheduler".into(),
+    ))
 }

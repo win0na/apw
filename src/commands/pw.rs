@@ -227,6 +227,194 @@ pub fn get(
     Ok(())
 }
 
+/// Write one login's password to stdout or a private file.
+///
+/// The query must match a name or username exactly, and the match must
+/// resolve to exactly one entry: a script cannot receive two passwords.
+/// Entries whose password is empty or not UTF-8 are ignored.
+#[allow(clippy::too_many_arguments)]
+pub fn export(
+    paths: &Paths,
+    config: &mut Config,
+    query: &str,
+    id: Option<&str>,
+    username: Option<&str>,
+    group: Option<&str>,
+    personal: bool,
+    out: Option<&std::path::Path>,
+    force: bool,
+) -> Result<()> {
+    if query.trim().is_empty() {
+        return Err(Error::Invalid("the query is empty".into()));
+    }
+    if personal && group.is_some() {
+        return Err(Error::Invalid(
+            "--personal and --group are mutually exclusive".into(),
+        ));
+    }
+    let vault = vault::load(paths, config)?;
+    let group = match group {
+        Some(query) => {
+            let resolved = resolve_group(&vault, query);
+            if !vault.groups.iter().any(|group| group.id == resolved) {
+                return Err(Error::Invalid(format!("no group matches {query}")));
+            }
+            Some(resolved)
+        }
+        None => None,
+    };
+    let entries: Vec<&Entry> = vault
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == EntryKind::Login)
+        .filter(|entry| in_scope(entry, personal, group.as_deref()))
+        .filter(|entry| match username {
+            Some(name) => entry
+                .username
+                .as_deref()
+                .is_some_and(|value| value.eq_ignore_ascii_case(name)),
+            None => true,
+        })
+        .filter(|entry| match id {
+            Some(id) => entry.id.eq_ignore_ascii_case(id),
+            None => true,
+        })
+        .filter(|entry| has_password(entry))
+        .collect();
+
+    let chosen = if id.is_some() && entries.len() == 1 {
+        entries[0]
+    } else {
+        select_export(&entries, query)?
+    };
+    let Some(value) = chosen.password.as_deref() else {
+        return Err(Error::NoResults(format!("no password for {query}")));
+    };
+
+    match out {
+        Some(path) => {
+            validate_export_path(path, force, paths)?;
+            create_private_parent(path)?;
+            crate::config::write_private(path, value.as_bytes())?;
+            Ok(())
+        }
+        None => {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(value.as_bytes())?;
+            if !value.ends_with('\n') {
+                stdout.write_all(b"\n")?;
+            }
+            stdout.flush()?;
+            Ok(())
+        }
+    }
+}
+
+/// An exportable entry has a password that is present and not empty.
+/// Non-UTF-8 bytes are already `None` after parsing, so this also drops them.
+fn has_password(entry: &Entry) -> bool {
+    entry
+        .password
+        .as_deref()
+        .is_some_and(|value| !value.is_empty())
+}
+
+/// Pick the one entry an export may reveal. Only an exact name or username
+/// counts; a partial match is not enough for a credential dump.
+fn select_export<'a>(entries: &[&'a Entry], query: &str) -> Result<&'a Entry> {
+    let exact: Vec<&&Entry> = entries
+        .iter()
+        .filter(|entry| {
+            entry
+                .title
+                .as_deref()
+                .is_some_and(|title| title.trim().eq_ignore_ascii_case(query))
+                || entry
+                    .username
+                    .as_deref()
+                    .is_some_and(|value| value.eq_ignore_ascii_case(query))
+        })
+        .collect();
+    match exact.as_slice() {
+        [entry] => Ok(*entry),
+        [] => Err(Error::NoResults(format!(
+            "no entry is named {query}; names and usernames must match exactly"
+        ))),
+        many => {
+            let ids = many
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(Error::Invalid(format!(
+                "export needs one match; {} entries are named {query}: {ids}; pass --id",
+                many.len()
+            )))
+        }
+    }
+}
+
+/// Refuse a destination that is not a new or replaceable regular file, and
+/// never let the plaintext overwrite one of apw's own files.
+fn validate_export_path(path: &std::path::Path, force: bool, paths: &Paths) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Err(Error::Invalid("the output path is empty".into()));
+    }
+    for own in [&paths.config_file, &paths.snapshot_file, &paths.state_file] {
+        if same_path(path, own) {
+            return Err(Error::Invalid(format!(
+                "refusing to overwrite {}",
+                own.display()
+            )));
+        }
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(Error::Invalid(format!(
+                    "{} exists and is not a regular file",
+                    path.display()
+                )));
+            }
+            if !force {
+                return Err(Error::Invalid(format!(
+                    "{} exists; pass --force to replace it",
+                    path.display()
+                )));
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
+fn same_path(left: &std::path::Path, right: &std::path::Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => match (std::path::absolute(left), std::path::absolute(right)) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => false,
+        },
+    }
+}
+
+/// Create the missing ancestors of `path` with mode 0700. Existing
+/// directories keep their mode and are not touched.
+fn create_private_parent(path: &std::path::Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)?;
+    Ok(())
+}
+
 fn exact(entry: &Entry, query: &str) -> bool {
     entry.name().eq_ignore_ascii_case(query)
         || entry.domain().eq_ignore_ascii_case(query)
@@ -270,5 +458,79 @@ fn in_scope(entry: &Entry, personal: bool, group: Option<&str>) -> bool {
             .as_deref()
             .is_some_and(|value| value == group || value.starts_with(group)),
         None => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn login(title: &str, username: &str, password: Option<&str>) -> Entry {
+        Entry {
+            kind: EntryKind::Login,
+            title: Some(title.into()),
+            username: Some(username.into()),
+            password: password.map(str::to_string),
+            ..Entry::default()
+        }
+    }
+
+    #[test]
+    fn an_exportable_entry_has_a_nonempty_password() {
+        assert!(has_password(&login("x", "y", Some("secret"))));
+        assert!(!has_password(&login("x", "y", Some(""))));
+        assert!(!has_password(&login("x", "y", None)));
+    }
+
+    #[test]
+    fn an_exact_title_wins_over_a_partial_match() {
+        let exact = login("anix-sops-bootstrap", "anix-sops-bootstrap", Some("a"));
+        let partial = login("anix-sops-bootstrap-old", "anix", Some("b"));
+        let entries = vec![&partial, &exact];
+        assert_eq!(
+            select_export(&entries, "anix-sops-bootstrap")
+                .unwrap()
+                .password
+                .as_deref(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn a_partial_match_is_not_enough() {
+        let only = login("anix-sops-bootstrap", "anix-sops-bootstrap", Some("a"));
+        let entries = vec![&only];
+        let error = select_export(&entries, "sops").unwrap_err();
+        assert_eq!(error.status(), crate::model::Status::NoResults as i32);
+    }
+
+    #[test]
+    fn the_old_label_is_matchable_by_its_raw_title() {
+        // `name()` hides a title that equals `domain (user)`, so export must
+        // compare the raw title for an item written before the account split.
+        let old = login("anix.invalid (anix)", "anix", Some("a"));
+        let entries = vec![&old];
+        assert_eq!(
+            select_export(&entries, "anix.invalid (anix)").unwrap().id,
+            old.id
+        );
+        assert_eq!(select_export(&entries, "anix").unwrap().id, old.id);
+    }
+
+    #[test]
+    fn two_entries_with_the_same_name_are_refused() {
+        let one = login("anix-sops-bootstrap", "old", Some("a"));
+        let two = login("anix-sops-bootstrap", "new", Some("b"));
+        let entries = vec![&one, &two];
+        let error = select_export(&entries, "anix-sops-bootstrap").unwrap_err();
+        assert_eq!(error.status(), crate::model::Status::InvalidParam as i32);
+        assert!(error.to_string().contains("are named"));
+    }
+
+    #[test]
+    fn no_entry_is_a_not_found_error() {
+        let entries: Vec<&Entry> = Vec::new();
+        let error = select_export(&entries, "anix").unwrap_err();
+        assert_eq!(error.status(), crate::model::Status::NoResults as i32);
     }
 }

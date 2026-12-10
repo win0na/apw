@@ -137,6 +137,34 @@ The stored tokens are no longer accepted. Run `login` from the palette, or
 `apw login`. The peer is kept, so the join is not repeated unless you pass
 `--join`.
 
+## An Apple Passwords login is missing on macOS
+
+`SecItemCopyMatching` returns `errSecItemNotFound (-25300)` or
+`errSecMissingEntitlement (-34018)`, and `security find-internet-password`
+returns nothing. The item is in iCloud Keychain with access group
+`com.apple.cfnetwork`.
+
+That group belongs to Apple. The data-protection keychain builds access groups
+from code-signing entitlements, and a provisioning profile must authorize those
+entitlements; a bare command-line tool has neither. `security` searches only the
+file-based keychain. The supported third-party route is the
+`com.apple.developer.associated-domains` entitlement plus an
+`apple-app-site-association` file for a domain you control, which cannot exist
+for `anix.invalid`. See Apple's [TN3137](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
+and [App access to saved passwords](https://support.apple.com/guide/security/app-access-to-saved-passwords-sec8762eb992/1/web/1).
+
+`apw` does not query the keychain; it reads its own CloudKit snapshot. The macOS
+command-line build reads the item after `apw login` and, when the trust needs
+it, `apw join`. On a host without that build, export and move the file:
+
+```sh
+apw export anix-sops-bootstrap --out ~/anix-sops-bootstrap.json
+```
+
+The file has mode 0600 and holds the age key and bundle in plaintext. Consume it
+on the Mac and delete it afterwards. Do not put the value in an argument, an
+environment value you can see in `ps`, or a shell history line.
+
 ## A shared group is empty
 
 Shared items appear only after a sync reads them back. Run `ctrl+p` and `sync`

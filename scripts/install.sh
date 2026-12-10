@@ -53,17 +53,44 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-for tool in curl tar sha256sum install; do
+for tool in curl tar install; do
     command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
 done
+if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+    die "sha256sum or shasum is required"
+fi
 
-case $(uname -m) in
-    x86_64|amd64) target=x86_64-unknown-linux-gnu ;;
-    aarch64|arm64)
-        die "no aarch64 release yet; build from source:
+verify_checksum() {
+    dir=$1
+    file=$2
+    if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$dir" && sha256sum -c "$file" >/dev/null)
+    else
+        (cd "$dir" && shasum -a 256 -c "$file" >/dev/null)
+    fi
+}
+
+os=$(uname -s)
+arch=$(uname -m)
+case "$os" in
+    Linux)
+        case "$arch" in
+            x86_64|amd64) target=x86_64-unknown-linux-gnu ;;
+            aarch64|arm64)
+                die "no aarch64 Linux release yet; build from source:
   cargo install --git https://github.com/$REPO --locked"
+                ;;
+            *) die "unsupported architecture: $arch" ;;
+        esac
         ;;
-    *) die "unsupported architecture: $(uname -m)" ;;
+    Darwin)
+        case "$arch" in
+            x86_64) target=x86_64-apple-darwin ;;
+            arm64|aarch64) target=aarch64-apple-darwin ;;
+            *) die "unsupported architecture: $arch" ;;
+        esac
+        ;;
+    *) die "unsupported system: $os" ;;
 esac
 
 if [ -z "$VERSION" ]; then
@@ -97,7 +124,7 @@ curl -fsSL "$base/$archive" -o "$tmp/$archive" ||
     die "no $archive in $VERSION"
 curl -fsSL "$base/$archive.sha256" -o "$tmp/$archive.sha256" ||
     die "no checksum for $archive in $VERSION"
-(cd "$tmp" && sha256sum -c "$archive.sha256" >/dev/null) ||
+verify_checksum "$tmp" "$archive.sha256" ||
     die "checksum mismatch for $archive"
 
 tar -xzf "$tmp/$archive" -C "$tmp"
@@ -111,7 +138,11 @@ if "$PREFIX/bin/apw" --version >/dev/null 2>&1; then
     echo "apw: installed $PREFIX/bin/apw ($("$PREFIX/bin/apw" --version))"
 else
     echo "apw: installed $PREFIX/bin/apw, but it did not start" >&2
-    echo "apw: check that glibc and libdbus-1 are present" >&2
+    if [ "$os" = Darwin ]; then
+        echo "apw: check Gatekeeper and that the archive matches $(uname -m)" >&2
+    else
+        echo "apw: check that glibc and libdbus-1 are present" >&2
+    fi
 fi
 
 case ":$PATH:" in

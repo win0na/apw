@@ -1119,3 +1119,136 @@ fn passkey_export_writes_a_cxf_file_and_refuses_overwrite() {
         .assert()
         .success();
 }
+
+#[test]
+fn export_prints_one_password_and_a_newline() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+
+    let output = apw(&dir)
+        .args(["export", "Example"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(String::from_utf8(output).unwrap(), "hunter2\n");
+}
+
+#[test]
+fn export_writes_a_private_file_and_private_parent() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+    let path = dir.path().join("private/nested/bootstrap.json");
+
+    apw(&dir)
+        .arg("export")
+        .arg("Example")
+        .arg("--out")
+        .arg(&path)
+        .assert()
+        .success()
+        .stdout("");
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), "hunter2");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn export_refuses_a_partial_query_without_printing_a_secret() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+
+    let output = apw(&dir)
+        .args(["export", "i"])
+        .assert()
+        .code(3)
+        .get_output()
+        .clone();
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("must match exactly"), "{stderr}");
+    assert!(!stderr.contains("hunter2"), "{stderr}");
+    assert!(!stderr.contains("correct horse"), "{stderr}");
+}
+
+#[test]
+fn export_keeps_an_existing_file_without_force() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+    let path = dir.path().join("bootstrap.json");
+    std::fs::write(&path, "keep me").unwrap();
+
+    apw(&dir)
+        .arg("export")
+        .arg("Example")
+        .arg("--out")
+        .arg(&path)
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--force"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
+
+    apw(&dir)
+        .arg("export")
+        .arg("Example")
+        .arg("--out")
+        .arg(&path)
+        .arg("--force")
+        .assert()
+        .success();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "hunter2");
+}
+
+#[test]
+fn export_refuses_to_overwrite_the_snapshot() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+    let snapshot = dir.path().join("data/snapshot.bin");
+    let before = std::fs::read(&snapshot).unwrap();
+
+    apw(&dir)
+        .arg("export")
+        .arg("Example")
+        .arg("--out")
+        .arg(&snapshot)
+        .arg("--force")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing to overwrite"));
+    assert_eq!(std::fs::read(&snapshot).unwrap(), before);
+}
+
+#[test]
+fn export_reports_a_missing_entry_as_not_found() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+
+    apw(&dir).args(["export", "absent"]).assert().code(3);
+}
+
+#[test]
+fn export_rejects_json_output() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+
+    apw(&dir)
+        .args(["export", "Example", "--json"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--json is not supported"));
+}

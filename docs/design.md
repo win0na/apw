@@ -123,6 +123,15 @@ enforced in the same function the CLI uses.
 - The command-line suite covers the original contract.
 - Manual checks run in a PTY at 100x30, 70x24, and 40x16.
 
+## Platforms
+
+The default build is the Linux interface: Secret Service for the snapshot key,
+D-Bus, and OpenTUI. A macOS build uses `--no-default-features`: the command
+line, a mode 0600 key file, and no interface, Secret Service, or timer. Both
+builds use the same vault, CloudKit, and sign-in code, and the snapshot format
+does not change. The flake builds the macOS package with that feature set, and
+CI compiles and tests it on arm64 and x86_64.
+
 ## Limitations
 
 - Mouse input is hit-tested for tabs, rows, numbered fields, palette rows, the

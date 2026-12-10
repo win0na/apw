@@ -14,6 +14,9 @@ places:
   falls back to the passphrase instead.
 - A passphrase, derived with Argon2id at 64 MiB, three iterations, and one lane.
   The KDF salt is in `config.toml`; the derived key lives for one process.
+- A mode 0600 file at `$XDG_STATE_HOME/apw/snapshot.key`, used by builds without
+  Secret Service, such as the macOS command line. It holds the key in base64.
+  Copy it with the snapshot or the snapshot will not open.
 
 `APW_PASSPHRASE` selects passphrase mode. Without it, `apw` uses Secret Service
 when available, then asks for a new passphrase on the first write or the existing
@@ -21,7 +24,8 @@ passphrase on a read. Each command that touches the snapshot resolves the key
 again.
 
 The snapshot and the key are separate. Copying `snapshot.bin` to another machine
-without the key or the passphrase yields ciphertext.
+without the key or the passphrase yields ciphertext. The key file is as
+sensitive as the snapshot.
 
 ## What the snapshot holds
 
@@ -47,6 +51,12 @@ for 20 seconds; moving the selection hides it again. `y` copies the password and
 `apw` does not write passwords, one-time codes, or passkey material to logs,
 command history, or error text. JSON output includes a password only when the
 command asks for it, such as `apw get --json` or `apw otp --json`.
+
+`apw export` exists to hand one password to another program. Without `--out` it
+writes the value to stdout for a pipe. With `--out` it writes a plaintext file
+with mode 0600 and creates missing parents with mode 0700. Neither path logs
+the value. The file is as sensitive as the snapshot key: delete it after use,
+keep it out of the repository, and move it over a channel you trust.
 
 ## Escrow
 

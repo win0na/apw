@@ -50,3 +50,30 @@ jobs:
             dist/apw_*.deb
             dist/apw_*.deb.sha256
             scripts/install.sh
+
+  macos:
+    needs: release
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - run: packaging/tarball.sh
+      - name: checksums
+        run: |
+          cd dist
+          for file in apw-*.tar.gz; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
+      - uses: softprops/action-gh-release@v2
+        with:
+          prerelease: true
+          files: |
+            dist/apw-*.tar.gz
+            dist/apw-*.tar.gz.sha256

@@ -6,10 +6,15 @@ use crate::error::{Error, Result};
 
 const KEY_LEN: usize = 32;
 
+/// The snapshot key file used by builds without Secret Service.
+#[cfg(not(feature = "secret-service"))]
+const KEYFILE_NAME: &str = "snapshot.key";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
     SecretService,
     Passphrase,
+    KeyFile,
 }
 
 impl std::fmt::Display for KeySource {
@@ -17,6 +22,7 @@ impl std::fmt::Display for KeySource {
         match self {
             KeySource::SecretService => f.write_str("secret-service"),
             KeySource::Passphrase => f.write_str("passphrase"),
+            KeySource::KeyFile => f.write_str("keyfile"),
         }
     }
 }
@@ -44,6 +50,16 @@ pub fn load(config: &mut Config, paths: &Paths) -> Result<SnapshotKey> {
         let key = SnapshotKey {
             key,
             source: KeySource::SecretService,
+        };
+        remember_session(paths, &key);
+        return Ok(key);
+    }
+
+    #[cfg(not(feature = "secret-service"))]
+    if let Some(key) = read_keyfile(paths)? {
+        let key = SnapshotKey {
+            key,
+            source: KeySource::KeyFile,
         };
         remember_session(paths, &key);
         return Ok(key);
@@ -88,27 +104,40 @@ pub fn create(config: &mut Config, paths: &Paths) -> Result<SnapshotKey> {
         return Ok(key);
     }
 
-    use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
-        return Err(Error::Message(
-            "Secret Service is unavailable and stdin is not a terminal; set APW_PASSPHRASE".into(),
-        ));
+    #[cfg(not(feature = "secret-service"))]
+    {
+        let key = SnapshotKey {
+            key: create_keyfile(paths)?,
+            source: KeySource::KeyFile,
+        };
+        remember_session(paths, &key);
+        Ok(key)
     }
 
-    let passphrase = rpassword::prompt_password("New apw passphrase: ")
-        .map_err(|error| Error::Message(format!("cannot read passphrase: {error}")))?;
-    let confirm = rpassword::prompt_password("Confirm the apw passphrase: ")
-        .map_err(|error| Error::Message(format!("cannot read passphrase: {error}")))?;
-    if passphrase.is_empty() {
-        return Err(Error::Invalid("the passphrase is empty".into()));
+    #[cfg(feature = "secret-service")]
+    {
+        use std::io::IsTerminal;
+        if !std::io::stdin().is_terminal() {
+            return Err(Error::Message(
+                "Secret Service is unavailable and stdin is not a terminal; set APW_PASSPHRASE"
+                    .into(),
+            ));
+        }
+        let passphrase = rpassword::prompt_password("New apw passphrase: ")
+            .map_err(|error| Error::Message(format!("cannot read passphrase: {error}")))?;
+        let confirm = rpassword::prompt_password("Confirm the apw passphrase: ")
+            .map_err(|error| Error::Message(format!("cannot read passphrase: {error}")))?;
+        if passphrase.is_empty() {
+            return Err(Error::Invalid("the passphrase is empty".into()));
+        }
+        if passphrase != confirm {
+            return Err(Error::Invalid("the passphrases do not match".into()));
+        }
+        std::env::set_var("APW_PASSPHRASE", &passphrase);
+        let key = derive_from_passphrase(config, paths, &passphrase, true)?;
+        remember_session(paths, &key);
+        Ok(key)
     }
-    if passphrase != confirm {
-        return Err(Error::Invalid("the passphrases do not match".into()));
-    }
-    std::env::set_var("APW_PASSPHRASE", &passphrase);
-    let key = derive_from_passphrase(config, paths, &passphrase, true)?;
-    remember_session(paths, &key);
-    Ok(key)
 }
 
 /// The key resolved earlier in this process. A command may load the snapshot
@@ -139,6 +168,57 @@ fn env_passphrase() -> Option<String> {
     std::env::var("APW_PASSPHRASE")
         .ok()
         .filter(|value| !value.is_empty())
+}
+
+/// The snapshot key file used when Secret Service is not compiled in.
+/// `snapshot.key` holds base64, is mode 0600, and never leaves the machine.
+#[cfg(not(feature = "secret-service"))]
+fn keyfile_path(paths: &Paths) -> std::path::PathBuf {
+    paths.state_dir.join(KEYFILE_NAME)
+}
+
+#[cfg(not(feature = "secret-service"))]
+fn read_keyfile(paths: &Paths) -> Result<Option<[u8; KEY_LEN]>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = keyfile_path(paths);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !meta.file_type().is_file() {
+        return Err(Error::Message(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(Error::Message(format!(
+            "{} must be mode 0600; run chmod 600 {}",
+            path.display(),
+            path.display()
+        )));
+    }
+    let text = std::fs::read_to_string(&path)?;
+    Ok(Some(decode_key(&text)?))
+}
+
+#[cfg(not(feature = "secret-service"))]
+fn create_keyfile(paths: &Paths) -> Result<[u8; KEY_LEN]> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    if let Some(key) = read_keyfile(paths)? {
+        return Ok(key);
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&paths.state_dir)?;
+    let key = random_key();
+    let text = format!("{}\n", encode_key(&key));
+    crate::config::write_private(&keyfile_path(paths), text.as_bytes())?;
+    Ok(key)
 }
 
 /// Store the key even when an item is readable. The passphrase recovery path
@@ -449,26 +529,23 @@ fn derive_from_passphrase(
     })
 }
 
-#[cfg(feature = "secret-service")]
 fn random_key() -> [u8; KEY_LEN] {
     let mut key = [0u8; KEY_LEN];
     rand::rngs::OsRng.fill_bytes(&mut key);
     key
 }
 
-#[cfg(feature = "secret-service")]
 fn encode_key(key: &[u8; KEY_LEN]) -> String {
     base64::engine::general_purpose::STANDARD.encode(key)
 }
 
-#[cfg(feature = "secret-service")]
 fn decode_key(encoded: &str) -> Result<[u8; KEY_LEN]> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded.trim())
-        .map_err(|_| Error::Message("Secret Service holds an invalid snapshot key".into()))?;
+        .map_err(|_| Error::Message("the stored snapshot key is not valid base64".into()))?;
     bytes
         .try_into()
-        .map_err(|_| Error::Message("Secret Service holds a key of the wrong length".into()))
+        .map_err(|_| Error::Message("the stored snapshot key has the wrong length".into()))
 }
 
 #[cfg(test)]
@@ -547,5 +624,32 @@ mod tests {
         let again = derive_from_passphrase(&mut config, &paths, "hunter2", true).unwrap();
         assert_eq!(again.key, key.key);
         assert_eq!(config.kdf_salt.as_deref(), Some(salt.as_str()));
+    }
+
+    #[cfg(not(feature = "secret-service"))]
+    #[test]
+    fn a_keyfile_roundtrips_with_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        let key = super::create_keyfile(&paths).unwrap();
+        assert_eq!(super::read_keyfile(&paths).unwrap(), Some(key));
+        let meta = std::fs::metadata(super::keyfile_path(&paths)).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(not(feature = "secret-service"))]
+    #[test]
+    fn a_shared_keyfile_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        super::create_keyfile(&paths).unwrap();
+        let path = super::keyfile_path(&paths);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let error = super::read_keyfile(&paths).unwrap_err().to_string();
+        assert!(error.contains("0600"), "{error}");
     }
 }

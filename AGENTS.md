@@ -51,10 +51,11 @@ live gate are in [CONTRIBUTING.md](CONTRIBUTING.md); do not repeat them here.
 - MUST write the release body from that CHANGELOG section. The workflow does
   this and appends the full-history link.
 - MUST publish a pre-release until the maintainer says otherwise.
-- MUST attach the versioned tarball, the Debian package, a `.sha256` for each,
+- MUST attach the versioned tarballs, the Debian package, a `.sha256` for each,
   and `install.sh` to the release.
-- MUST keep `scripts/install.sh` checksum-verified, x86_64, and honest: on
-  aarch64 it stops and points at a source build.
+- MUST keep `scripts/install.sh` checksum-verified and honest: it covers Linux
+  x86_64 and both macOS architectures; on aarch64 Linux it stops and points at
+  a source build.
 - MUST keep the executable self-contained: OpenTUI is linked statically and no
   runtime library is installed beside the binary.
 - MUST NOT advertise a package or asset the release does not produce.
@@ -83,7 +84,9 @@ sh -n scripts/install.sh
 
 | Artifact | Name |
 | --- | --- |
-| Tarball | `apw-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Tarball (Linux x86_64) | `apw-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Tarball (macOS arm64) | `apw-<version>-aarch64-apple-darwin.tar.gz` |
+| Tarball (macOS x86_64) | `apw-<version>-x86_64-apple-darwin.tar.gz` |
 | Debian | `apw_<version>_amd64.deb` |
 | Checksum | `<artifact>.sha256` |
 | Installer | `install.sh` |

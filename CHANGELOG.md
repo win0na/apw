@@ -5,6 +5,18 @@ Changes worth knowing between releases. 0.5.0 covers everything since `v0.3.0`;
 
 ## [Unreleased]
 
+### Added
+
+- The macOS command line builds with `--no-default-features`: the interface,
+  Secret Service, and the timer are left out, and the snapshot key is a mode
+  0600 file. CI compiles and tests it on arm64 and x86_64, and the release
+  attaches a tarball for each architecture.
+- `apw export QUERY` writes exactly one login's password for a script,
+  either to stdout or with `--out FILE` to a plaintext file with mode 0600 and
+  mode 0700 parents. It requires an exact name or username, refuses `--json`,
+  and never overwrites an existing file or one of apw's own files without
+  `--force`.
+
 ### Changed
 
 - The terminal interface is rebuilt on opencode's chrome and the terminal

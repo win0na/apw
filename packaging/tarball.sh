@@ -9,12 +9,23 @@ VERSION="$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)"
 HOST_TARGET="$(rustc -vV | awk '/^host: /{print $2}')"
 TARGET_DIR="${CARGO_TARGET_DIR:-target}"
 
+# The macOS build is the command line only: no OpenTUI and no D-Bus.
+BUILD_FLAG=
+TAR_OWNER='--owner=0 --group=0 --numeric-owner'
+case "$(uname -s)" in
+    Darwin)
+        BUILD_FLAG=--no-default-features
+        TAR_OWNER=
+        ;;
+esac
+
 NAME="apw-${VERSION}-${HOST_TARGET}"
 STAGE="dist/${NAME}"
 ARCHIVE="dist/${NAME}.tar.gz"
 
 if [[ "${APW_SKIP_BUILD:-0}" != "1" ]]; then
-  cargo build --release --locked
+  # shellcheck disable=SC2086
+  cargo build --release --locked $BUILD_FLAG
 fi
 
 BIN="${TARGET_DIR}/release/apw"
@@ -31,6 +42,7 @@ install -m 0644 LICENSE README.md "$STAGE/"
 install -m 0644 docs/*.md "$STAGE/docs/"
 
 rm -f "$ARCHIVE"
-tar --owner=0 --group=0 --numeric-owner -czf "$ARCHIVE" -C dist "$NAME"
+# shellcheck disable=SC2086
+tar $TAR_OWNER -czf "$ARCHIVE" -C dist "$NAME"
 
 echo "$ARCHIVE"
