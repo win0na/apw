@@ -1214,6 +1214,38 @@ fn export_keeps_an_existing_file_without_force() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "hunter2");
 }
 
+#[cfg(not(feature = "secret-service"))]
+#[test]
+fn export_uses_the_keyfile_without_a_passphrase() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    apw(&dir)
+        .env_remove("APW_PASSPHRASE")
+        .args(["sync", "--fixture", "tests/fixtures/vault.json"])
+        .assert()
+        .success();
+
+    let key = dir.path().join("state/snapshot.key");
+    let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    apw(&dir)
+        .env_remove("APW_PASSPHRASE")
+        .args(["export", "Example"])
+        .assert()
+        .success()
+        .stdout("hunter2\n");
+
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).unwrap();
+    apw(&dir)
+        .env_remove("APW_PASSPHRASE")
+        .args(["export", "Example"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("mode 0600"));
+}
+
 #[test]
 fn export_refuses_to_overwrite_the_snapshot() {
     let dir = TempDir::new().unwrap();
@@ -1229,7 +1261,44 @@ fn export_refuses_to_overwrite_the_snapshot() {
         .arg("--force")
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("refusing to overwrite"));
+        .stderr(predicate::str::contains("refusing to write inside"));
+    assert_eq!(std::fs::read(&snapshot).unwrap(), before);
+}
+
+#[test]
+fn export_refuses_the_snapshot_key() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+    let key = dir.path().join("state/snapshot.key");
+
+    apw(&dir)
+        .arg("export")
+        .arg("Example")
+        .arg("--out")
+        .arg(&key)
+        .arg("--force")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing to write inside"));
+    assert!(!key.exists());
+}
+
+#[test]
+fn export_refuses_parent_traversal_into_the_snapshot() {
+    let dir = TempDir::new().unwrap();
+    sync(&dir);
+    let snapshot = dir.path().join("data/snapshot.bin");
+    let before = std::fs::read(&snapshot).unwrap();
+
+    apw(&dir)
+        .arg("export")
+        .arg("Example")
+        .arg("--out")
+        .arg(dir.path().join("data/nope/../snapshot.bin"))
+        .arg("--force")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("refusing to write inside"));
     assert_eq!(std::fs::read(&snapshot).unwrap(), before);
 }
 

@@ -68,6 +68,8 @@ Before a release or a docs change:
 cargo fmt --all --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+cargo clippy --no-default-features --all-targets --locked -- -D warnings
+cargo test --no-default-features --locked
 sh -n scripts/install.sh
 ```
 

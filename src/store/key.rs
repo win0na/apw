@@ -484,9 +484,12 @@ mod secret_service {
 fn read_passphrase() -> Result<String> {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
-        return Err(Error::Message(
-            "no snapshot key; set APW_PASSPHRASE or unlock Secret Service".into(),
-        ));
+        let hint = if cfg!(feature = "secret-service") {
+            "no snapshot key; set APW_PASSPHRASE or unlock Secret Service"
+        } else {
+            "no snapshot key; restore $XDG_STATE_HOME/apw/snapshot.key or set APW_PASSPHRASE"
+        };
+        return Err(Error::Message(hint.into()));
     }
     rpassword::prompt_password("apw passphrase: ")
         .map_err(|error| Error::Message(format!("cannot read passphrase: {error}")))

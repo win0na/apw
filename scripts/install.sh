@@ -120,8 +120,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 echo "apw: downloading $archive"
-curl -fsSL "$base/$archive" -o "$tmp/$archive" ||
+if ! curl -fsSL "$base/$archive" -o "$tmp/$archive"; then
+    if [ "$os" = Darwin ]; then
+        die "no $archive in $VERSION; install with:
+  nix profile install github:$REPO
+  or build a checkout: cargo install --path . --locked --no-default-features"
+    fi
     die "no $archive in $VERSION"
+fi
 curl -fsSL "$base/$archive.sha256" -o "$tmp/$archive.sha256" ||
     die "no checksum for $archive in $VERSION"
 verify_checksum "$tmp" "$archive.sha256" ||

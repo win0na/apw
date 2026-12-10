@@ -1,6 +1,7 @@
 # Install
 
-Installs `apw` and opens the interface.
+Installs `apw`. On Linux it also opens the interface; the macOS build is the
+command line.
 
 ## Install script
 
@@ -17,6 +18,9 @@ that directory to `PATH`. `--prefix DIR` installs elsewhere and
 ```sh
 cargo install --git https://github.com/win0na/apw --locked
 ```
+
+The command above builds the Linux version. The macOS section has the
+`--no-default-features` command.
 
 Cargo needs Rust 1.88 or newer. On Linux it also needs Zig 0.17.1,
 `libdbus-1`, and `pkg-config`; install `libdbus-1-dev` on Debian and Ubuntu,
@@ -72,9 +76,10 @@ A join spends one of about ten attempts. For a non-interactive run, set
 `APW_ESCROW_PASSCODE`.
 
 The snapshot key goes to Secret Service when the build and session provide it.
-Without it, `apw` uses the mode 0600 key file. A build with Secret Service falls
-back to an apw passphrase and derives the key with Argon2id when the service is
-unavailable; set `APW_PASSPHRASE` to choose that mode from the start.
+A build without Secret Service, such as the macOS build, uses the mode 0600 key
+file. A build with Secret Service falls back to an apw passphrase and derives
+the key with Argon2id when the service is unavailable; set `APW_PASSPHRASE` to
+choose that mode from the start.
 
 Apple expects a device identity on every account request. `apw` provisions one
 in process and stores it under `$XDG_STATE_HOME/apw/adi/`; delete that directory
@@ -120,6 +125,7 @@ apw
 apw status
 ```
 
-Bare `apw` opens the interface. `apw status` prints the account, source, entry
-counts, last sync, and snapshot path. Next, read [Operate](operate.md) for
+Bare `apw` opens the interface on Linux. On macOS, run a subcommand such as
+`apw status`; `apw --help` lists them. `apw status` prints the account, source,
+entry counts, last sync, and snapshot path. Next, read [Operate](operate.md) for
 day-to-day use, or [Troubleshooting](troubleshooting.md) when a step fails.

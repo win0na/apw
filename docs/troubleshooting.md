@@ -165,6 +165,11 @@ The file has mode 0600 and holds the age key and bundle in plaintext. Consume it
 on the Mac and delete it afterwards. Do not put the value in an argument, an
 environment value you can see in `ps`, or a shell history line.
 
+An item written before the account was split keeps the old account `anix` and
+may have no sidecar title; export it with `apw export anix`. After the new item
+is stored, remove the old one by record id (`apw list anix`, then
+`apw rm --id ID --yes`) so only one copy of the age key remains.
+
 ## A shared group is empty
 
 Shared items appear only after a sync reads them back. Run `ctrl+p` and `sync`

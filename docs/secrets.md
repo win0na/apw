@@ -4,8 +4,8 @@ What `apw` stores, how it protects the snapshot, and which secrets it handles.
 
 ## Snapshot key
 
-The snapshot uses AES-256-GCM with a 32-byte key. The key comes from one of two
-places:
+The snapshot uses AES-256-GCM with a 32-byte key. The key comes from one of
+three places:
 
 - Secret Service on the session bus, as an item with `application=apw`,
   `purpose=snapshot-key`, and `schema=1`. An item written by the keyring backend
@@ -18,10 +18,11 @@ places:
   Secret Service, such as the macOS command line. It holds the key in base64.
   Copy it with the snapshot or the snapshot will not open.
 
-`APW_PASSPHRASE` selects passphrase mode. Without it, `apw` uses Secret Service
-when available, then asks for a new passphrase on the first write or the existing
-passphrase on a read. Each command that touches the snapshot resolves the key
-again.
+`APW_PASSPHRASE` selects passphrase mode. Without it, a build with Secret
+Service uses the service when available, then asks for a new passphrase on the
+first write or the existing passphrase on a read. A build without Secret
+Service reads or creates the key file without prompting. Each command that
+touches the snapshot resolves the key again.
 
 The snapshot and the key are separate. Copying `snapshot.bin` to another machine
 without the key or the passphrase yields ciphertext. The key file is as

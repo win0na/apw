@@ -14,7 +14,7 @@ Changes worth knowing between releases. 0.5.0 covers everything since `v0.3.0`;
 - `apw export QUERY` writes exactly one login's password for a script,
   either to stdout or with `--out FILE` to a plaintext file with mode 0600 and
   mode 0700 parents. It requires an exact name or username, refuses `--json`,
-  and never overwrites an existing file or one of apw's own files without
+  and never writes inside apw's directory or over an existing file without
   `--force`.
 
 ### Changed

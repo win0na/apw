@@ -356,10 +356,28 @@ fn select_export<'a>(entries: &[&'a Entry], query: &str) -> Result<&'a Entry> {
 }
 
 /// Refuse a destination that is not a new or replaceable regular file, and
-/// never let the plaintext overwrite one of apw's own files.
+/// never let the plaintext overwrite one of apw's own files or anything else
+/// inside the config, data, or state directory.
 fn validate_export_path(path: &std::path::Path, force: bool, paths: &Paths) -> Result<()> {
     if path.as_os_str().is_empty() {
         return Err(Error::Invalid("the output path is empty".into()));
+    }
+    let Some(target) = normalized_path(path) else {
+        return Err(Error::Invalid(format!(
+            "cannot resolve the output path {}",
+            path.display()
+        )));
+    };
+    for dir in [&paths.config_dir, &paths.data_dir, &paths.state_dir] {
+        let Some(dir) = normalized_path(dir) else {
+            continue;
+        };
+        if target.starts_with(&dir) {
+            return Err(Error::Invalid(format!(
+                "refusing to write inside {}",
+                dir.display()
+            )));
+        }
     }
     for own in [&paths.config_file, &paths.snapshot_file, &paths.state_file] {
         if same_path(path, own) {
@@ -390,11 +408,31 @@ fn validate_export_path(path: &std::path::Path, force: bool, paths: &Paths) -> R
     Ok(())
 }
 
+/// Resolve `.` and `..` without touching the filesystem. `std::path::absolute`
+/// keeps `..`, which would let a destination escape the directory checks.
+fn normalized_path(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::path::Component;
+
+    let absolute = std::path::absolute(path).ok()?;
+    let mut out = std::path::PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => out.push(name),
+        }
+    }
+    Some(out)
+}
+
 fn same_path(left: &std::path::Path, right: &std::path::Path) -> bool {
     match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
-        _ => match (std::path::absolute(left), std::path::absolute(right)) {
-            (Ok(left), Ok(right)) => left == right,
+        _ => match (normalized_path(left), normalized_path(right)) {
+            (Some(left), Some(right)) => left == right,
             _ => false,
         },
     }

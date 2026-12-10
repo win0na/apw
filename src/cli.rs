@@ -11,7 +11,7 @@ use crate::output::Style;
 #[command(
     name = "apw",
     version,
-    about = "Read Apple Passwords on Linux",
+    about = "Read Apple Passwords on Linux and macOS",
     long_about = "Read logins, one-time codes, and Wi-Fi networks from Apple Passwords. \
                   The vault is a local encrypted snapshot; query commands never touch the network."
 )]

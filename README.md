@@ -20,7 +20,7 @@ curl -fsSL https://raw.githubusercontent.com/win0na/apw/main/scripts/install.sh 
 With Cargo:
 
 ```sh
-cargo install --git https://github.com/win0na/apw --locked
+cargo install --git https://github.com/win0na/apw --locked   # Linux
 ```
 
 With a package manager:
