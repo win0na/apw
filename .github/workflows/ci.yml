@@ -44,6 +44,36 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --no-default-features --all-targets --locked -- -D warnings
       - run: cargo test --no-default-features --locked
+      - name: package
+        run: |
+          cargo build --release --locked --no-default-features
+          APW_SKIP_BUILD=1 packaging/tarball.sh
+          cd dist
+          for file in apw-*.tar.gz; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
+          shasum -a 256 -c apw-*.tar.gz.sha256
+      - name: run the packaged binary
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          tar -xzf dist/apw-*.tar.gz -C "$tmp"
+          bin=$(find "$tmp" -type f -path '*/bin/apw' | head -1)
+          file "$bin" | grep -q "$(uname -m)"
+          unset APW_PASSPHRASE
+          export APW_CONFIG_DIR="$tmp/config" APW_DATA_DIR="$tmp/data" APW_STATE_DIR="$tmp/state"
+          "$bin" sync --fixture tests/fixtures/vault.json
+          test "$("$bin" export Example)" = "hunter2"
+          test "$(stat -f '%Lp' "$tmp/state/snapshot.key")" = "600"
+          test "$(stat -f '%Lp' "$tmp/state")" = "700"
+          "$bin" export Example --out "$tmp/bootstrap.json"
+          test "$(stat -f '%Lp' "$tmp/bootstrap.json")" = "600"
+          deps=$(otool -L "$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)
+          if [ -n "$deps" ]; then
+            echo "unexpected dylib dependency: $deps" >&2
+            exit 1
+          fi
+          "$bin" --version
 
   nix-darwin:
     runs-on: macos-15
