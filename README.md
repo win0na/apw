@@ -32,8 +32,8 @@ nix profile install github:win0na/apw          # Nix
 ```
 
 The script installs to `~/.local/bin`; add it to `PATH` if needed. Linux
-packages are x86_64 and need `libdbus-1`; on aarch64 use Cargo. macOS tarballs
-cover arm64 and x86_64, and the build is the command line only.
+packages are x86_64 and need `libdbus-1`; on aarch64 use Cargo. The macOS
+build is the command line only, from Nix or Cargo.
 
 ## Sign in
 

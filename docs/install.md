@@ -37,16 +37,7 @@ The AUR recipe in `packaging/aur/` is updated by hand, and the published
 
 The macOS build (macOS 15 or newer) is the command line only: no interface, no
 Secret Service, and no systemd timer. It keeps the snapshot key in
-`$XDG_STATE_HOME/apw/snapshot.key` with mode 0600.
-
-Install the release tarball:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/win0na/apw/main/scripts/install.sh | sh
-```
-
-The script selects `aarch64-apple-darwin` or `x86_64-apple-darwin`, verifies the
-checksum, and installs to `~/.local/bin`. Or use Nix:
+`$XDG_STATE_HOME/apw/snapshot.key` with mode 0600. Install it with Nix:
 
 ```sh
 nix profile install github:win0na/apw
