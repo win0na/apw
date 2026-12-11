@@ -28,6 +28,27 @@ server. `tests/adi_provisioning.rs` replays the captured provisioning transcript
 
 Tests isolate the XDG directories with `APW_CONFIG_DIR`, `APW_DATA_DIR`, and `APW_STATE_DIR`, and set `APW_PASSPHRASE` so no Secret Service is needed. They never touch the network.
 
+## Live macOS check
+
+Run this once on a Mac signed into iCloud with Keychain sync on, before calling
+a release verified:
+
+```sh
+apw login
+apw sync
+apw export anix-sops-bootstrap --out "$HOME/anix-sops-bootstrap.json"
+stat -f '%Lp' "$HOME/anix-sops-bootstrap.json"   # 600
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["version"] == 1 and d["age_key"].startswith("AGE-SECRET-KEY-")' "$HOME/anix-sops-bootstrap.json"
+```
+
+Check that `anix install` consumes the file, that the item is still a normal
+login in the Passwords app, and that re-running the writer leaves one item.
+Record the macOS version and architecture in the release notes.
+
+An unentitled CLI cannot read the item itself: `errSecItemNotFound (-25300)` or
+`errSecMissingEntitlement (-34018)` from `SecItemCopyMatching` is expected. The
+export path reads apw's own CloudKit snapshot.
+
 ## Checks
 
 ```sh
