@@ -241,6 +241,7 @@ pub enum Command {
         action: GroupAction,
     },
     /// Install the systemd user service and timer.
+    #[cfg_attr(not(target_os = "linux"), command(hide = true))]
     InstallUnits,
     /// Probe escrow authentication without spending an attempt.
     #[command(hide = true)]
